@@ -1,0 +1,136 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "lab_export.py (Blender 5.3.1)"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "oar_right",
+   "mesh": 0
+  }
+ ],
+ "meshes": [
+  {
+   "name": "oar_right",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TEXCOORD_0": 2
+     },
+     "indices": 3,
+     "material": 0,
+     "mode": 4
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "name": "oar_right",
+   "pbrMetallicRoughness": {
+    "baseColorTexture": {
+     "index": 0
+    },
+    "metallicFactor": 0.0,
+    "roughnessFactor": 1.0
+   }
+  }
+ ],
+ "textures": [
+  {
+   "source": 0,
+   "sampler": 0
+  }
+ ],
+ "samplers": [
+  {
+   "magFilter": 9729,
+   "minFilter": 9729,
+   "wrapS": 10497,
+   "wrapT": 10497
+  }
+ ],
+ "images": [
+  {
+   "uri": "oar_right.png"
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "oar_right.bin",
+   "byteLength": 158976
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 52992,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 52992,
+   "byteLength": 52992,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 105984,
+   "byteLength": 35328,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 141312,
+   "byteLength": 17664,
+   "target": 34963
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 4416,
+   "type": "VEC3",
+   "min": [
+    -0.020038217306137085,
+    -0.8660217262804508,
+    -0.16202789545059204
+   ],
+   "max": [
+    0.0634387731552124,
+    0.12991565465927124,
+    1.1873564720153809
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5126,
+   "count": 4416,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5126,
+   "count": 4416,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5125,
+   "count": 4416,
+   "type": "SCALAR"
+  }
+ ]
+}

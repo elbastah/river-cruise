@@ -1,0 +1,136 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "lab_export.py (Blender 5.3.1)"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "tree_tan_1_trunk",
+   "mesh": 0
+  }
+ ],
+ "meshes": [
+  {
+   "name": "tree_tan_1_trunk",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TEXCOORD_0": 2
+     },
+     "indices": 3,
+     "material": 0,
+     "mode": 4
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "name": "tree_tan_1_trunk",
+   "pbrMetallicRoughness": {
+    "baseColorTexture": {
+     "index": 0
+    },
+    "metallicFactor": 0.0,
+    "roughnessFactor": 1.0
+   }
+  }
+ ],
+ "textures": [
+  {
+   "source": 0,
+   "sampler": 0
+  }
+ ],
+ "samplers": [
+  {
+   "magFilter": 9729,
+   "minFilter": 9729,
+   "wrapS": 10497,
+   "wrapT": 10497
+  }
+ ],
+ "images": [
+  {
+   "uri": "tree_tan_1_trunk.png"
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "tree_tan_1_trunk.bin",
+   "byteLength": 92988
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 30996,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 30996,
+   "byteLength": 30996,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 61992,
+   "byteLength": 20664,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 82656,
+   "byteLength": 10332,
+   "target": 34963
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 2583,
+   "type": "VEC3",
+   "min": [
+    -2.994024395942688,
+    0.0,
+    -2.79443895816803
+   ],
+   "max": [
+    2.994024395942688,
+    7.581073433160782,
+    2.79443895816803
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5126,
+   "count": 2583,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5126,
+   "count": 2583,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5125,
+   "count": 2583,
+   "type": "SCALAR"
+  }
+ ]
+}

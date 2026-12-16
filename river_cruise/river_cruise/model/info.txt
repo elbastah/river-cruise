@@ -1,0 +1,78 @@
+# River Cruise – converted assets
+
+All models are glTF 2.0 "Separate" files (`.gltf` + `.bin` + `.png`), in metres, Y-up. Every `.png` in these folders is a texture the models need.
+
+## Static models (Lab 3 loader, unchanged)
+
+Every static file is laid out so the Lab 3 `myscene` loader can read it exactly as it is:
+
+- one node, one mesh, one primitive, and one texture (`model.textures[0]`)
+- no node transforms (they are baked into the vertices)
+- vertices stored triangle by triangle, indices 0, 1, 2, …, so the loader's regenerated normals line up with what is drawn
+
+A smooth `NORMAL` attribute is also included. The Lab 3 loader ignores it ("vaa missing: NORMAL"), but you can map it to location 2 later if you want smooth shading instead of the faceted look.
+
+- **Origin:** the centre of the model's base, with its lowest point at `y = 0`. Place a model by translating it to where it should stand.
+- **Trunk/leaves pairs** (`*_trunk` + `*_leaves`) share the same origin. Draw both with the same model matrix.
+- **Transparent textures** need `if (texture(...).a < 0.5) discard;` in the fragment shader: the same alpha cut-out as the dune backdrop. This applies to all `*_leaves` files, `palm`, `vine_*`, `log_*` (a small moss leaf) and `bird`.
+
+| File(s) | Triangles | Size (W × H × D, m) | Notes |
+|---|---|---|---|
+| forest_kit/tree_brown_1_trunk + _leaves | 888 + 648 | 12.6 × 10.2 × 12.5 | |
+| forest_kit/tree_brown_2_trunk + _leaves | 888 + 897 | 11.6 × 9.0 × 12.2 | |
+| forest_kit/tree_tan_1_trunk + _leaves | 861 + 498 | 11.2 × 8.5 × 11.3 | pale bark |
+| forest_kit/tree_leaning_trunk + _leaves | 1504 + 360 | 24.5 × 15.3 × 11.0 | leaning tree |
+| forest_kit/stump_1, stump_2 | 501, 535 | ~2 × 1 × 2 | |
+| forest_kit/log_big, log_small | 1139, 864 | 1.7 × 1.2 × 3.4, 0.6 × 0.5 × 3.0 | lying along z |
+| forest_kit/stick_1–4, stick_ledge_1 | 174–390 | ~6 m long | fallen branches |
+| forest_kit/vine_1, vine_2 | 4 each | 0.7 × 2.6 | flat cards, hang from branches |
+| tree/tree_trunk + _leaves | 14112 + 1288 | 5.9 × 13.2 × 5.9 | conifer (pine/fir) |
+| big_old_tree/big_old_tree_trunk + _leaves | 28530 + 3002 | 16.2 × 9.0 × 16.0 | wide roots, orange autumn leaves |
+| palm/palm | 1032 | 3.2 × 7.0 × 3.2 | trunk and fronds share one texture |
+| cactus/cactus | 6482 | 0.8 × 3.1 × 1.4 | saguaro |
+| boat/boat | 1488 | 2.6 × 0.7 × 1.4 | bow/stern along x |
+| boat/oar_left, oar_right | 1472 each | see below | origin = rowlock pivot |
+| cave/cave | 43792 | 49.9 × 16.7 × 168.2 | see below |
+
+### Boat and oars
+
+- **The oars are separate files** so that you can animate them. Each oar's origin is its rowlock, the point it rotates around, and it is stored in its resting pose: blade out and down into the water.
+- **To place an oar:** `boatMatrix * translate(pivot) * rotation`, using these pivot positions in boat coordinates:
+  - `oar_left`: (-0.378, 0.667, -0.650)
+  - `oar_right`: (-0.358, 0.693, 0.642)
+- **The plank texture** was made from the boat's own wood image. The original model had no texture coordinates, so they were generated with the grain running along the boat.
+
+### Cave
+
+- **Contents:** walls, ceiling and rocks merged into one mesh, with a generated tileable rock texture.
+- **Removed:** the torches and camera, and the floor, which would sit under the water.
+- **Water level:** `y = 0` is the water surface. The walls reach below it everywhere, so opaque water fills the floor with no gaps.
+- **Entrance and exit:** the narrow entrance is at the origin and the passage winds towards +z. The exit (the wide chamber) is near x = -32, z = 168. Both ends are open.
+- **`cave_river_path.txt`:** the water's centre line every 2 m, as `x z width headroom`.
+  - The passage is 4–6 m wide at the water for most of its length, and up to 18 m in the chamber.
+  - Headroom from water to ceiling is 4.4–5.2 m.
+  - Use the line as the cave segment's river centre line, with the water a little narrower than `width`.
+
+## Skinned bird (Lab 4 loader)
+
+- **File:** `bird/bird.gltf`, with 11 joints and one 1.25 s flapping loop (30 keys, LINEAR).
+- **Prepared for the Lab 4 code:**
+  - joint *i* is node *i* (nodes 0–10)
+  - `skin.joints[0]` is a single root, so the recursion reaches every joint
+  - the armature transform is applied, so joint matrices at rest are exactly the identity and the bird keeps its size
+  - every joint that is drawn either has its own animation channels or rests at the identity
+- **Checked:** a re-implementation of the Lab 4 update and skinning steps matched Blender's playback of this file to within 0.0001 m at every sampled time.
+- **Size:** the wingspan is 1.2 m, so scale it down (for example, by 0.4) for a small bird.
+- **Texture:** the Lab 4 code doesn't load textures. Add the Lab 3 texture-loading code (`model.textures[0]`, which is `bird.png`). `TEXCOORD_0` is already bound at location 2 by the Lab 4 `bindMesh`.
+
+## Credits (for the report's acknowledgements)
+
+- "Cave" by Valsev, https://sketchfab.com/3d-models/cave-43b086dfaed343e1ba5b23416c260325 (CC BY 4.0). Modified: torches and floor removed, scaled, retextured.
+- "Low poly big old tree 3d model free" by iGauravRajput, https://sketchfab.com/3d-models/low-poly-big-old-tree-3d-model-free-0fa336169ce544cd9125cb8103cc228c (CC BY 4.0). Labelled AI-generated on Sketchfab.
+- "Tiny boat" by cemkalyoncu, https://opengameart.org/content/tiny-boat (CC BY 3.0). Modified: texture coordinates and plank texture added.
+- "Bird animated" by Panther-One, https://opengameart.org/content/bird-animated (CC BY 3.0). Modified: root bone added, transforms applied.
+- "Palm tree v2" by Yughues/Nobiax, https://opengameart.org/content/palm-tree-v2 (CC0).
+- "Low-poly trees, stumps, branches" (Yo Frankie! assets), https://opengameart.org/content/low-poly-trees-stumps-branches: **licence to confirm on the page.**
+- "Tree" (tree-24), https://opengameart.org/content/tree-24: **author and licence to confirm on the page.**
+- "Saguaro cactus model", https://opengameart.org/content/saguaro-cactus-model: **author and licence to confirm on the page.**
+- The cave rock texture, sand floor and dune backdrops were generated procedurally for this project.

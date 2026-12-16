@@ -1,0 +1,136 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "lab_export.py (Blender 5.3.1)"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "stump_1",
+   "mesh": 0
+  }
+ ],
+ "meshes": [
+  {
+   "name": "stump_1",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TEXCOORD_0": 2
+     },
+     "indices": 3,
+     "material": 0,
+     "mode": 4
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "name": "stump_1",
+   "pbrMetallicRoughness": {
+    "baseColorTexture": {
+     "index": 0
+    },
+    "metallicFactor": 0.0,
+    "roughnessFactor": 1.0
+   }
+  }
+ ],
+ "textures": [
+  {
+   "source": 0,
+   "sampler": 0
+  }
+ ],
+ "samplers": [
+  {
+   "magFilter": 9729,
+   "minFilter": 9729,
+   "wrapS": 10497,
+   "wrapT": 10497
+  }
+ ],
+ "images": [
+  {
+   "uri": "stump_1.png"
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "stump_1.bin",
+   "byteLength": 54108
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 18036,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 18036,
+   "byteLength": 18036,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 36072,
+   "byteLength": 12024,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 48096,
+   "byteLength": 6012,
+   "target": 34963
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 1503,
+   "type": "VEC3",
+   "min": [
+    -1.2142460346221924,
+    0.0,
+    -1.0022347271442413
+   ],
+   "max": [
+    1.2142460346221924,
+    0.8552834987640381,
+    1.0022347271442413
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5126,
+   "count": 1503,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5126,
+   "count": 1503,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5125,
+   "count": 1503,
+   "type": "SCALAR"
+  }
+ ]
+}

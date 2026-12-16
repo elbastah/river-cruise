@@ -1,0 +1,139 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "lab_export.py (Blender 5.3.1)"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "tree_brown_1_leaves",
+   "mesh": 0
+  }
+ ],
+ "meshes": [
+  {
+   "name": "tree_brown_1_leaves",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TEXCOORD_0": 2
+     },
+     "indices": 3,
+     "material": 0,
+     "mode": 4
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "name": "tree_brown_1_leaves",
+   "pbrMetallicRoughness": {
+    "baseColorTexture": {
+     "index": 0
+    },
+    "metallicFactor": 0.0,
+    "roughnessFactor": 1.0
+   },
+   "alphaMode": "MASK",
+   "alphaCutoff": 0.5,
+   "doubleSided": true
+  }
+ ],
+ "textures": [
+  {
+   "source": 0,
+   "sampler": 0
+  }
+ ],
+ "samplers": [
+  {
+   "magFilter": 9729,
+   "minFilter": 9729,
+   "wrapS": 10497,
+   "wrapT": 10497
+  }
+ ],
+ "images": [
+  {
+   "uri": "tree_brown_1_leaves.png"
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "tree_brown_1_leaves.bin",
+   "byteLength": 69984
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 23328,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 23328,
+   "byteLength": 23328,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 46656,
+   "byteLength": 15552,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 62208,
+   "byteLength": 7776,
+   "target": 34963
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 1944,
+   "type": "VEC3",
+   "min": [
+    -6.331269145011902,
+    1.2875429391860962,
+    -6.645712375640869
+   ],
+   "max": [
+    6.266619324684143,
+    10.175589084625244,
+    5.8726277351379395
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5126,
+   "count": 1944,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5126,
+   "count": 1944,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5125,
+   "count": 1944,
+   "type": "SCALAR"
+  }
+ ]
+}

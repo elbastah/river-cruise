@@ -1,0 +1,136 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "lab_export.py (Blender 5.3.1)"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "cave",
+   "mesh": 0
+  }
+ ],
+ "meshes": [
+  {
+   "name": "cave",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TEXCOORD_0": 2
+     },
+     "indices": 3,
+     "material": 0,
+     "mode": 4
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "name": "cave",
+   "pbrMetallicRoughness": {
+    "baseColorTexture": {
+     "index": 0
+    },
+    "metallicFactor": 0.0,
+    "roughnessFactor": 1.0
+   }
+  }
+ ],
+ "textures": [
+  {
+   "source": 0,
+   "sampler": 0
+  }
+ ],
+ "samplers": [
+  {
+   "magFilter": 9729,
+   "minFilter": 9729,
+   "wrapS": 10497,
+   "wrapT": 10497
+  }
+ ],
+ "images": [
+  {
+   "uri": "cave.png"
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "cave.bin",
+   "byteLength": 4729536
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 1576512,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1576512,
+   "byteLength": 1576512,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 3153024,
+   "byteLength": 1051008,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 4204032,
+   "byteLength": 525504,
+   "target": 34963
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 131376,
+   "type": "VEC3",
+   "min": [
+    -45.25535344441732,
+    -1.2185424327850343,
+    -1.0786563110351608
+   ],
+   "max": [
+    4.5976624552408865,
+    15.47364845275879,
+    167.07700241088867
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5126,
+   "count": 131376,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5126,
+   "count": 131376,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5125,
+   "count": 131376,
+   "type": "SCALAR"
+  }
+ ]
+}

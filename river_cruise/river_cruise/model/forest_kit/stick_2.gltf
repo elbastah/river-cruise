@@ -1,0 +1,136 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "lab_export.py (Blender 5.3.1)"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "stick_2",
+   "mesh": 0
+  }
+ ],
+ "meshes": [
+  {
+   "name": "stick_2",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TEXCOORD_0": 2
+     },
+     "indices": 3,
+     "material": 0,
+     "mode": 4
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "name": "stick_2",
+   "pbrMetallicRoughness": {
+    "baseColorTexture": {
+     "index": 0
+    },
+    "metallicFactor": 0.0,
+    "roughnessFactor": 1.0
+   }
+  }
+ ],
+ "textures": [
+  {
+   "source": 0,
+   "sampler": 0
+  }
+ ],
+ "samplers": [
+  {
+   "magFilter": 9729,
+   "minFilter": 9729,
+   "wrapS": 10497,
+   "wrapT": 10497
+  }
+ ],
+ "images": [
+  {
+   "uri": "stick_2.png"
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "stick_2.bin",
+   "byteLength": 20088
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 6696,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 6696,
+   "byteLength": 6696,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 13392,
+   "byteLength": 4464,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 17856,
+   "byteLength": 2232,
+   "target": 34963
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 558,
+   "type": "VEC3",
+   "min": [
+    -2.8389104455709457,
+    0.0,
+    -0.6382859647274017
+   ],
+   "max": [
+    2.8389104455709457,
+    1.2405762076377869,
+    0.6382859647274017
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5126,
+   "count": 558,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5126,
+   "count": 558,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5125,
+   "count": 558,
+   "type": "SCALAR"
+  }
+ ]
+}
