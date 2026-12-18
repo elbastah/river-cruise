@@ -67,6 +67,9 @@ static std::vector<glm::vec3> riverRight;		// across the river, to the right
 // The banks
 static const float bankSlopeWidth = 2.0f;	// how far the slope reaches back from the water
 static const float bankHeight = 0.6f;		// how far the ground sits above the water
+static const float backdropAcross = 30.0f;	// how far out the painted forest stands
+static const float backdropHeight = 16.0f;	// how tall it is
+static const float backdropTile = 80.0f;	// metres of river per repeat of the texture
 static const float bankGroundWidth = 40.0f;	// how far the flat ground reaches back
 
 static void buildCentreLine() {
@@ -138,8 +141,6 @@ static void placeJungle() {
 
 	for (int i = 0; i < riverSteps; i++) {
 		for (int side = -1; side <= 1; side += 2) {
-
-			// Trees: always one, often two
 			int trees = 2;
 			if (rand() % 100 < 80)
 				trees++;
@@ -217,7 +218,7 @@ static void placeJungle() {
 static GLuint LoadTextureTileBox(const char *texture_file_path)
 {
 	int w, h, channels;
-	uint8_t* img = stbi_load(texture_file_path, &w, &h, &channels, 3);
+	uint8_t* img = stbi_load(texture_file_path, &w, &h, &channels, 4);
 	GLuint texture;
 	// Generate an OpenGl texture and make use of it
 	glGenTextures(1, &texture);
@@ -232,7 +233,7 @@ static GLuint LoadTextureTileBox(const char *texture_file_path)
 	if (img)
 	{
 		// Load the image into the current OpenGl texture
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, img);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, img);
 		glGenerateMipmap(GL_TEXTURE_2D);
 	} else
 	{
@@ -1048,6 +1049,169 @@ struct Bank {
 	}
 };
 
+
+struct Backdrop {
+	// A painted forest standing behind the real trees to save on fps. Two walls, one along each bank.
+	std::vector<GLfloat> vertex_buffer_data;
+	std::vector<GLfloat> uv_buffer_data;
+	std::vector<GLfloat> normal_buffer_data;
+	std::vector<GLuint> index_buffer_data;
+
+	GLuint vertexArrayID;
+	GLuint vertexBufferID;
+	GLuint indexBufferID;
+	GLuint uvBufferID;
+	GLuint normalBufferID;
+	GLuint textureID;
+
+	GLuint mvpMatrixID;
+	GLuint modelMatrixID;
+	GLuint lightPositionID;
+	GLuint lightIntensityID;
+	GLuint uvScrollID;
+	GLuint textureSamplerID;
+	GLuint programID;
+
+	void addWall(float side) {
+		int base = (int)(vertex_buffer_data.size() / 3);
+
+		for (int i = 0; i <= riverSteps; i++) {
+			glm::vec3 c = riverCentre[i];
+			glm::vec3 r = riverRight[i];
+			float u = (i * riverStepLength) / backdropTile;
+
+			glm::vec3 foot = c + r * (side * backdropAcross) + glm::vec3(0.0f, bankHeight, 0.0f);
+
+			// bottom of the wall, then the top
+			for (int j = 0; j < 2; j++) {
+				glm::vec3 p = foot + glm::vec3(0.0f, (j == 1) ? backdropHeight : 0.0f, 0.0f);
+				vertex_buffer_data.push_back(p.x);
+				vertex_buffer_data.push_back(p.y);
+				vertex_buffer_data.push_back(p.z);
+
+				// the top row of the image is the skyline, and v = 0 is that row
+				uv_buffer_data.push_back(u);
+				uv_buffer_data.push_back((j == 1) ? 0.0f : 1.0f);
+
+				// wall has a horizontal normal, which the overhead sun barely
+				// lights. Point it at the sky instead so the is lit evenly.
+				normal_buffer_data.push_back(0.0f);
+				normal_buffer_data.push_back(1.0f);
+				normal_buffer_data.push_back(0.0f);
+			}
+		}
+
+		// Each bank faces the opposite way, so the two walls wind opposite ways
+		for (int i = 0; i < riverSteps; i++) {
+			int v0 = base + 2 * i;
+			if (side > 0.0f) {
+				index_buffer_data.push_back(v0);
+				index_buffer_data.push_back(v0 + 1);
+				index_buffer_data.push_back(v0 + 3);
+
+				index_buffer_data.push_back(v0);
+				index_buffer_data.push_back(v0 + 3);
+				index_buffer_data.push_back(v0 + 2);
+			} else {
+				index_buffer_data.push_back(v0);
+				index_buffer_data.push_back(v0 + 3);
+				index_buffer_data.push_back(v0 + 1);
+
+				index_buffer_data.push_back(v0);
+				index_buffer_data.push_back(v0 + 2);
+				index_buffer_data.push_back(v0 + 3);
+			}
+		}
+	}
+
+	void initialize() {
+		addWall(-1.0f);
+		addWall(1.0f);
+
+		glGenVertexArrays(1, &vertexArrayID);
+		glBindVertexArray(vertexArrayID);
+
+		glGenBuffers(1, &vertexBufferID);
+		glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
+		glBufferData(GL_ARRAY_BUFFER, vertex_buffer_data.size() * sizeof(GLfloat), vertex_buffer_data.data(), GL_STATIC_DRAW);
+
+		glGenBuffers(1, &uvBufferID);
+		glBindBuffer(GL_ARRAY_BUFFER, uvBufferID);
+		glBufferData(GL_ARRAY_BUFFER, uv_buffer_data.size() * sizeof(GLfloat), uv_buffer_data.data(), GL_STATIC_DRAW);
+
+		glGenBuffers(1, &normalBufferID);
+		glBindBuffer(GL_ARRAY_BUFFER, normalBufferID);
+		glBufferData(GL_ARRAY_BUFFER, normal_buffer_data.size() * sizeof(GLfloat), normal_buffer_data.data(), GL_STATIC_DRAW);
+
+		glGenBuffers(1, &indexBufferID);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER, index_buffer_data.size() * sizeof(GLuint), index_buffer_data.data(), GL_STATIC_DRAW);
+
+		programID = LoadShadersFromFile("../river_cruise/shader/scene.vert", "../river_cruise/shader/scene.frag");
+		if (programID == 0)
+		{
+			std::cerr << "Failed to load shaders." << std::endl;
+		}
+
+		mvpMatrixID = glGetUniformLocation(programID, "MVP");
+		modelMatrixID = glGetUniformLocation(programID, "M");
+		textureSamplerID = glGetUniformLocation(programID, "textureSampler");
+		lightPositionID = glGetUniformLocation(programID, "lightPosition");
+		lightIntensityID = glGetUniformLocation(programID, "lightIntensity");
+		uvScrollID = glGetUniformLocation(programID, "uvScroll");
+
+		textureID = LoadTextureTileBox("../river_cruise/texture/jungle_backdrop.png");
+	}
+
+	void render(glm::mat4 cameraMatrix) {
+		glUseProgram(programID);
+		glBindVertexArray(vertexArrayID);
+
+		glEnableVertexAttribArray(0);
+		glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
+		glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
+
+		glEnableVertexAttribArray(1);
+		glBindBuffer(GL_ARRAY_BUFFER, uvBufferID);
+		glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, 0);
+
+		glEnableVertexAttribArray(2);
+		glBindBuffer(GL_ARRAY_BUFFER, normalBufferID);
+		glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 0, 0);
+
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
+
+		glm::mat4 modelMatrix = glm::mat4(1.0f);
+		glm::mat4 mvp = cameraMatrix * modelMatrix;
+		glUniformMatrix4fv(mvpMatrixID, 1, GL_FALSE, &mvp[0][0]);
+		glUniformMatrix4fv(modelMatrixID, 1, GL_FALSE, &modelMatrix[0][0]);
+
+		glUniform3fv(lightPositionID, 1, &lightPosition[0]);
+		glUniform3fv(lightIntensityID, 1, &lightIntensity[0]);
+		glUniform1f(uvScrollID, 0.0f);
+
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, textureID);
+		glUniform1i(textureSamplerID, 0);
+
+		glDrawElements(GL_TRIANGLES, (GLsizei)index_buffer_data.size(), GL_UNSIGNED_INT, (void*)0);
+
+		glDisableVertexAttribArray(0);
+		glDisableVertexAttribArray(1);
+		glDisableVertexAttribArray(2);
+	}
+
+	void cleanup() {
+		glDeleteBuffers(1, &vertexBufferID);
+		glDeleteBuffers(1, &uvBufferID);
+		glDeleteBuffers(1, &normalBufferID);
+		glDeleteBuffers(1, &indexBufferID);
+		glDeleteTextures(1, &textureID);
+		glDeleteVertexArrays(1, &vertexArrayID);
+		glDeleteProgram(programID);
+	}
+};
+
 // Where one placed object stands, which way it is turned and how big it is
 static glm::mat4 placementMatrix(const Placement &p) {
 	glm::mat4 m = glm::translate(glm::mat4(1.0f), p.position);
@@ -1121,6 +1285,9 @@ int main(void)
 	Bank bank;
 	bank.initialize();
 
+	Backdrop backdrop;
+	backdrop.initialize();
+
 	// jungle
 	Model treeSolid[treeTypeCount];
 	Model treeCard[treeTypeCount];
@@ -1174,7 +1341,6 @@ int main(void)
 		sky.render(vp, eye_center);
 		water.render(vp);
 		bank.render(vp);
-
 		// skip everything past the draw distance, and run model by model so the
 		// shader and texture are bound once per model rather than once per tree
 		for (int t = 0; t < treeTypeCount; t++) {
@@ -1189,7 +1355,7 @@ int main(void)
 				treeSolid[t].render(vp, placementMatrix(p));
 			}
 		}
-
+		backdrop.render(vp);
 		glDisable(GL_CULL_FACE);
 		for (int t = 0; t < treeTypeCount; t++) {
 			for (size_t k = 0; k < treePlacements.size(); k++) {
@@ -1246,6 +1412,7 @@ int main(void)
 	water.cleanup();
 	boat.cleanup();
 	bank.cleanup();
+	backdrop.cleanup();
 	for (int t = 0; t < treeTypeCount; t++)
 	{
 		if (treeSolidFile[t] != NULL)
