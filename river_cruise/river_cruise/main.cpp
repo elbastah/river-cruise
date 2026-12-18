@@ -16,6 +16,7 @@
 #include <iomanip>
 #define _USE_MATH_DEFINES
 #include <math.h>
+#include <cstdlib>
 #define BUFFER_OFFSET(i) ((char *)NULL + (i))
 
 static GLFWwindow *window;
@@ -34,7 +35,7 @@ static float zFar = 300.0f;
 // Lighting "sun"
 static glm::vec3 lightOffset(60.0f, 200.0f, 60.0f);
 static glm::vec3 lightPosition = lightOffset;
-static glm::vec3 lightIntensity(6000.0f, 6000.0f, 6000.0f);
+static glm::vec3 lightIntensity(2600.0f, 2600.0f, 2600.0f);
 
 // boat
 static glm::vec3 boatPosition(0.0f, 0.0f, 0.0f);
@@ -54,6 +55,164 @@ static const float maxTurnRate = 1.0f;
 static const float riverHalfWidth = 4.0f;
 static float uvScroll = 0.0f;		// how far the water texture has slid
 static const float flowSpeed = 0.06f;
+
+// river centre line, sampled every riverStepLength metres (temporarily straight)
+static const int riverSteps = 300;
+static const float riverStepLength = 5.0f;
+static const float riverStartZ = 200.0f;
+static const float textureTileLength = 8.0f;	// metres of river per texture tile
+static std::vector<glm::vec3> riverCentre;		// a point on the centre line
+static std::vector<glm::vec3> riverRight;		// across the river, to the right
+
+// The banks
+static const float bankSlopeWidth = 2.0f;	// how far the slope reaches back from the water
+static const float bankHeight = 0.6f;		// how far the ground sits above the water
+static const float bankGroundWidth = 40.0f;	// how far the flat ground reaches back
+
+static void buildCentreLine() {
+	for (int i = 0; i <= riverSteps; i++) {
+		riverCentre.push_back(glm::vec3(0.0f, 0.0f, riverStartZ - i * riverStepLength));
+		riverRight.push_back(glm::vec3(1.0f, 0.0f, 0.0f));
+	}
+}
+
+// placement of models on the river bank - where, turned and sized at random
+struct Placement {
+	int type;
+	glm::vec3 position;
+	float rotation;
+	float scale;
+	float lean; // how much a tree leans towards the river when it grows out of the bank slope
+	glm::vec3 leanAxis;
+};
+static std::vector<Placement> treePlacements;
+
+static const int treeTypeCount = 5;
+static const char *treeSolidFile[treeTypeCount] = {
+	"../river_cruise/model/forest_kit/tree_brown_1_trunk.gltf",
+	"../river_cruise/model/forest_kit/tree_brown_2_trunk.gltf",
+	"../river_cruise/model/forest_kit/tree_tan_1_trunk.gltf",
+	"../river_cruise/model/forest_kit/tree_leaning_trunk.gltf",
+	NULL
+};
+static const char *treeCardFile[treeTypeCount] = {
+	"../river_cruise/model/forest_kit/tree_brown_1_leaves.gltf",
+	"../river_cruise/model/forest_kit/tree_brown_2_leaves.gltf",
+	"../river_cruise/model/forest_kit/tree_tan_1_leaves.gltf",
+	"../river_cruise/model/forest_kit/tree_leaning_leaves.gltf",
+	"../river_cruise/model/palm/palm.gltf"
+};
+
+// A bush is a canopy on its own, shrunk and sunk until its underside meets the
+// ground. bushBase is how high above the model's origin that underside sits.
+static const int bushTypeCount = 3;
+static const char *bushFile[bushTypeCount] = {
+	"../river_cruise/model/forest_kit/tree_brown_1_leaves.gltf",
+	"../river_cruise/model/forest_kit/tree_brown_2_leaves.gltf",
+	"../river_cruise/model/forest_kit/tree_tan_1_leaves.gltf"
+};
+static const float bushBase[bushTypeCount] = { 1.29f, 1.53f, 2.27f };
+static std::vector<Placement> bushPlacements;
+
+// How high the ground is at a given distance across from the centre line
+static float groundHeight(float across) {
+	float a = fabsf(across);
+	if (a <= riverHalfWidth)
+		return 0.0f;
+	if (a >= riverHalfWidth + bankSlopeWidth)
+		return bankHeight;
+	return bankHeight * (a - riverHalfWidth) / bankSlopeWidth;
+}
+
+// The furthest the trunk reaches from its own origin, so a tree is never placed
+// where part of its base would hang over the water
+static const float treeRadius[treeTypeCount] = { 2.60f, 3.16f, 2.99f, 7.17f, 1.58f };
+
+// How far away each is still worth drawing. Lower these first if the frame rate drops.
+static const float treeDrawDistance = 110.0f;
+static const float bushDrawDistance = 80.0f;
+
+static void placeJungle() {
+	// A fixed seed, so the jungle is the same every run
+	srand(20261216);
+
+	for (int i = 0; i < riverSteps; i++) {
+		for (int side = -1; side <= 1; side += 2) {
+
+			// Trees: always one, often two
+			int trees = 2;
+			if (rand() % 100 < 80)
+				trees++;
+
+			for (int k = 0; k < trees; k++) {
+				Placement p;
+				p.type = rand() % treeTypeCount;
+
+				// Somewhere between this step and the next, and back from the bank
+				float f = (rand() % 100) / 100.0f;
+				float g = (rand() % 100) / 100.0f;
+				p.rotation = (rand() % 360) * 3.14159265f / 180.0f;
+				// A wide range, so some trees sit low enough to close the gap
+				// between the canopy and the undergrowth
+				p.scale = 0.4f + (rand() % 100) / 100.0f * 0.9f;
+
+				// The nearest the trunk may stand is where its own edge meets the
+				// water, so a tree can grow on the slope but never over the river.
+				float radius = treeRadius[p.type] * p.scale;
+				float gg = g * g;
+				float across = riverHalfWidth + radius + gg * gg * 20.0f;
+
+				// A tree whose base is on the slope grows out over the water
+				float onSlope = (riverHalfWidth + bankSlopeWidth - (across - radius)) / bankSlopeWidth;
+				if (onSlope < 0.0f)
+					onSlope = 0.0f;
+				if (onSlope > 1.0f)
+					onSlope = 1.0f;
+				p.lean = onSlope * (0.10f + (rand() % 100) / 100.0f * 0.17f);
+				p.leanAxis = glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), riverRight[i]) * (float)(-side);
+
+				// sink trees so they look like they're growing out of the ground
+				float baseY = groundHeight(across - radius) - (0.10f + 0.15f * p.scale);
+
+				// sink it far enough that the lifted side stays under the ground
+				float lift = radius * sinf(p.lean) - (groundHeight(across + radius) - groundHeight(across - radius));
+				if (lift > 0.0f)
+					baseY -= lift;
+				glm::vec3 c = riverCentre[i] * (1.0f - f) + riverCentre[i + 1] * f;
+				p.position = c + riverRight[i] * (side * across) + glm::vec3(0.0f, baseY, 0.0f);
+
+				treePlacements.push_back(p);
+			}
+
+			// Bushes: two or three, close to the water
+			int bushes = 3;
+			if (rand() % 100 < 50)
+				bushes++;
+
+			for (int k = 0; k < bushes; k++) {
+				Placement p;
+				p.type = rand() % bushTypeCount;
+
+				float f = (rand() % 100) / 100.0f;
+				float g = (rand() % 100) / 100.0f;
+				// Bushes have no trunk to expose, so they may sit on the slope
+				float across = riverHalfWidth + 0.2f + g * g * 6.0f;
+
+				p.rotation = (rand() % 360) * 3.14159265f / 180.0f;
+				p.scale = 0.20f + g * 0.25f;
+				p.lean = 0.0f;
+				p.leanAxis = glm::vec3(0.0f, 0.0f, 1.0f);
+
+				glm::vec3 c = riverCentre[i] * (1.0f - f) + riverCentre[i + 1] * f;
+				p.position = c + riverRight[i] * (side * across);
+				// Sink it so the underside of the canopy is just below the ground
+				p.position.y = groundHeight(across) - bushBase[p.type] * p.scale - 0.05f;
+
+				bushPlacements.push_back(p);
+			}
+		}
+	}
+}
 
 static GLuint LoadTextureTileBox(const char *texture_file_path)
 {
@@ -579,9 +738,6 @@ struct Model {
 };
 
 struct Water {
-	// A straight strip of river, camera walks along centre line
-	static const int steps = 300;		// number of steps along the river
-
 	std::vector<GLfloat> vertex_buffer_data;
 	std::vector<GLfloat> uv_buffer_data;
 	std::vector<GLfloat> normal_buffer_data;
@@ -602,40 +758,32 @@ struct Water {
 	GLuint textureSamplerID;
 	GLuint programID;
 
-	void initialize() {
-		const float stepLength = 5.0f;		// metres between steps
-		const float startZ = 200.0f;		// the strip starts behind the boat
-		const float tileLength = 8.0f;		// metres of river per texture tile
+	void initialize()
+	{
+		// Walk along the centre line, putting one vertex at each edge of the water
+		for (int i = 0; i <= riverSteps; i++) {
+			glm::vec3 c = riverCentre[i];
+			glm::vec3 r = riverRight[i];
+			float v = (i * riverStepLength) / textureTileLength;
 
-		// Walk along the centre line, one vertex at each edge of the water
-		for (int i = 0; i <= steps; i++) {
-			float z = startZ - i * stepLength;
-			float v = (i * stepLength) / tileLength;
+			// Left edge, then right edge
+			for (int side = -1; side <= 1; side += 2) {
+				glm::vec3 p = c + r * (side * riverHalfWidth);
+				vertex_buffer_data.push_back(p.x);
+				vertex_buffer_data.push_back(p.y);
+				vertex_buffer_data.push_back(p.z);
 
-			// Left edge
-			vertex_buffer_data.push_back(-riverHalfWidth);
-			vertex_buffer_data.push_back(0.0f);
-			vertex_buffer_data.push_back(z);
-			uv_buffer_data.push_back(0.0f);
-			uv_buffer_data.push_back(v);
+				uv_buffer_data.push_back((side * riverHalfWidth) / textureTileLength);
+				uv_buffer_data.push_back(v);
 
-			// Right edge
-			vertex_buffer_data.push_back(riverHalfWidth);
-			vertex_buffer_data.push_back(0.0f);
-			vertex_buffer_data.push_back(z);
-			uv_buffer_data.push_back((2.0f * riverHalfWidth) / tileLength);
-			uv_buffer_data.push_back(v);
-
-			// the water is flat, normal points up
-			for (int k = 0; k < 2; k++) {
+				// water normal points straight up
 				normal_buffer_data.push_back(0.0f);
 				normal_buffer_data.push_back(1.0f);
 				normal_buffer_data.push_back(0.0f);
 			}
 		}
 
-		// Two triangles join each pair of steps
-		for (int i = 0; i < steps; i++) {
+		for (int i = 0; i < riverSteps; i++) {
 			index_buffer_data.push_back(2 * i);
 			index_buffer_data.push_back(2 * i + 1);
 			index_buffer_data.push_back(2 * i + 3);
@@ -736,6 +884,180 @@ struct Water {
 	}
 };
 
+struct Bank {
+	std::vector<GLfloat> vertex_buffer_data;
+	std::vector<GLfloat> uv_buffer_data;
+	std::vector<GLfloat> normal_buffer_data;
+	std::vector<GLuint> index_buffer_data;
+
+	GLuint vertexArrayID;
+	GLuint vertexBufferID;
+	GLuint indexBufferID;
+	GLuint uvBufferID;
+	GLuint normalBufferID;
+	GLuint textureID;
+
+	GLuint mvpMatrixID;
+	GLuint modelMatrixID;
+	GLuint lightPositionID;
+	GLuint lightIntensityID;
+	GLuint textureSamplerID;
+	GLuint programID;
+
+	// One strip running the length of the river, between two offsets across it.
+	// The whole strip has the same tilt, so one normal serves all of it.
+	void addStrip(float offsetA, float heightA, float offsetB, float heightB) {
+		int base = (int)(vertex_buffer_data.size() / 3);
+
+		float dx = offsetB - offsetA;
+		float dh = heightB - heightA;
+
+		for (int i = 0; i <= riverSteps; i++) {
+			glm::vec3 c = riverCentre[i];
+			glm::vec3 r = riverRight[i];
+			float v = (i * riverStepLength) / textureTileLength;
+
+			// Across the strip, the surface runs (dx, dh), so its normal is (-dh, dx)
+			glm::vec3 n = glm::normalize(r * -dh + glm::vec3(0.0f, dx, 0.0f));
+
+			for (int j = 0; j < 2; j++) {
+				float offset = (j == 0) ? offsetA : offsetB;
+				float height = (j == 0) ? heightA : heightB;
+
+				glm::vec3 p = c + r * offset + glm::vec3(0.0f, height, 0.0f);
+				vertex_buffer_data.push_back(p.x);
+				vertex_buffer_data.push_back(p.y);
+				vertex_buffer_data.push_back(p.z);
+
+				uv_buffer_data.push_back(offset / textureTileLength);
+				uv_buffer_data.push_back(v);
+
+				normal_buffer_data.push_back(n.x);
+				normal_buffer_data.push_back(n.y);
+				normal_buffer_data.push_back(n.z);
+			}
+		}
+
+		for (int i = 0; i < riverSteps; i++) {
+			index_buffer_data.push_back(base + 2 * i);
+			index_buffer_data.push_back(base + 2 * i + 1);
+			index_buffer_data.push_back(base + 2 * i + 3);
+
+			index_buffer_data.push_back(base + 2 * i);
+			index_buffer_data.push_back(base + 2 * i + 3);
+			index_buffer_data.push_back(base + 2 * i + 2);
+		}
+	}
+
+	void initialize() {
+		float edge = riverHalfWidth;				// water's edge
+		float top = riverHalfWidth + bankSlopeWidth;		// top of  slope
+		float out = top + bankGroundWidth;			// far edge of the ground
+
+		// Each strip listed with its lower-x side first, so the triangles
+		// all wind the same way and face upwards
+		addStrip(-out, bankHeight, -top, bankHeight);	// left ground
+		addStrip(-top, bankHeight, -edge, 0.0f);	// left slope
+		addStrip(edge, 0.0f, top, bankHeight);		// right slope
+		addStrip(top, bankHeight, out, bankHeight);	// right ground
+
+		// Create a vertex array object
+		glGenVertexArrays(1, &vertexArrayID);
+		glBindVertexArray(vertexArrayID);
+
+		// Create a vertex buffer object to store the vertex data
+		glGenBuffers(1, &vertexBufferID);
+		glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
+		glBufferData(GL_ARRAY_BUFFER, vertex_buffer_data.size() * sizeof(GLfloat), vertex_buffer_data.data(), GL_STATIC_DRAW);
+
+		// Create a vertex buffer object to store the UV data
+		glGenBuffers(1, &uvBufferID);
+		glBindBuffer(GL_ARRAY_BUFFER, uvBufferID);
+		glBufferData(GL_ARRAY_BUFFER, uv_buffer_data.size() * sizeof(GLfloat), uv_buffer_data.data(), GL_STATIC_DRAW);
+
+		// Create a vertex buffer object to store the vertex normals
+		glGenBuffers(1, &normalBufferID);
+		glBindBuffer(GL_ARRAY_BUFFER, normalBufferID);
+		glBufferData(GL_ARRAY_BUFFER, normal_buffer_data.size() * sizeof(GLfloat), normal_buffer_data.data(), GL_STATIC_DRAW);
+
+		// Create an index buffer object to store the index data that defines triangle faces
+		glGenBuffers(1, &indexBufferID);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER, index_buffer_data.size() * sizeof(GLuint), index_buffer_data.data(), GL_STATIC_DRAW);
+
+		programID = LoadShadersFromFile("../river_cruise/shader/scene.vert", "../river_cruise/shader/scene.frag");
+		if (programID == 0)
+		{
+			std::cerr << "Failed to load shaders." << std::endl;
+		}
+
+		mvpMatrixID = glGetUniformLocation(programID, "MVP");
+		modelMatrixID = glGetUniformLocation(programID, "M");
+		textureSamplerID = glGetUniformLocation(programID, "textureSampler");
+		lightPositionID = glGetUniformLocation(programID, "lightPosition");
+		lightIntensityID = glGetUniformLocation(programID, "lightIntensity");
+
+		textureID = LoadTextureTileBox("../river_cruise/texture/jungle_floor.png");
+	}
+
+	void render(glm::mat4 cameraMatrix) {
+		glUseProgram(programID);
+		glBindVertexArray(vertexArrayID);
+
+		glEnableVertexAttribArray(0);
+		glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
+		glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
+
+		glEnableVertexAttribArray(1);
+		glBindBuffer(GL_ARRAY_BUFFER, uvBufferID);
+		glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, 0);
+
+		glEnableVertexAttribArray(2);
+		glBindBuffer(GL_ARRAY_BUFFER, normalBufferID);
+		glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 0, 0);
+
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
+
+		glm::mat4 modelMatrix = glm::mat4(1.0f);
+		glm::mat4 mvp = cameraMatrix * modelMatrix;
+		glUniformMatrix4fv(mvpMatrixID, 1, GL_FALSE, &mvp[0][0]);
+		glUniformMatrix4fv(modelMatrixID, 1, GL_FALSE, &modelMatrix[0][0]);
+
+		glUniform3fv(lightPositionID, 1, &lightPosition[0]);
+		glUniform3fv(lightIntensityID, 1, &lightIntensity[0]);
+
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, textureID);
+		glUniform1i(textureSamplerID, 0);
+
+		glDrawElements(GL_TRIANGLES, (GLsizei)index_buffer_data.size(), GL_UNSIGNED_INT, (void*)0);
+
+		glDisableVertexAttribArray(0);
+		glDisableVertexAttribArray(1);
+		glDisableVertexAttribArray(2);
+	}
+
+	void cleanup() {
+		glDeleteBuffers(1, &vertexBufferID);
+		glDeleteBuffers(1, &uvBufferID);
+		glDeleteBuffers(1, &normalBufferID);
+		glDeleteBuffers(1, &indexBufferID);
+		glDeleteTextures(1, &textureID);
+		glDeleteVertexArrays(1, &vertexArrayID);
+		glDeleteProgram(programID);
+	}
+};
+
+// Where one placed object stands, which way it is turned and how big it is
+static glm::mat4 placementMatrix(const Placement &p) {
+	glm::mat4 m = glm::translate(glm::mat4(1.0f), p.position);
+	if (p.lean != 0.0f)
+		m = glm::rotate(m, p.lean, p.leanAxis);
+	m = glm::rotate(m, p.rotation, glm::vec3(0.0f, 1.0f, 0.0f));
+	m = glm::scale(m, glm::vec3(p.scale));
+	return m;
+}
+
 int main(void)
 {
 	// initialise GLFW
@@ -778,6 +1100,12 @@ int main(void)
 	glEnable(GL_DEPTH_TEST);
 	glEnable(GL_CULL_FACE);
 
+	buildCentreLine();
+	placeJungle();
+	Model bush[bushTypeCount];
+	for (int t = 0; t < bushTypeCount; t++)
+		bush[t].initialize(bushFile[t]);
+
 	// sky
 	Skybox sky;
 	sky.initialize();
@@ -789,6 +1117,18 @@ int main(void)
 	// boat
 	Model boat;
 	boat.initialize("../river_cruise/model/boat/boat.gltf");
+
+	Bank bank;
+	bank.initialize();
+
+	// jungle
+	Model treeSolid[treeTypeCount];
+	Model treeCard[treeTypeCount];
+	for (int t = 0; t < treeTypeCount; t++) {
+		if (treeSolidFile[t] != NULL)
+			treeSolid[t].initialize(treeSolidFile[t]);
+		treeCard[t].initialize(treeCardFile[t]);
+	}
 
 	// Camera setup
 	glm::mat4 viewMatrix, projectionMatrix;
@@ -833,6 +1173,45 @@ int main(void)
 
 		sky.render(vp, eye_center);
 		water.render(vp);
+		bank.render(vp);
+
+		// skip everything past the draw distance, and run model by model so the
+		// shader and texture are bound once per model rather than once per tree
+		for (int t = 0; t < treeTypeCount; t++) {
+			if (treeSolidFile[t] == NULL)
+				continue;
+			for (size_t k = 0; k < treePlacements.size(); k++) {
+				Placement &p = treePlacements[k];
+				if (p.type != t)
+					continue;
+				if (glm::distance(p.position, boatPosition) > treeDrawDistance)
+					continue;
+				treeSolid[t].render(vp, placementMatrix(p));
+			}
+		}
+
+		glDisable(GL_CULL_FACE);
+		for (int t = 0; t < treeTypeCount; t++) {
+			for (size_t k = 0; k < treePlacements.size(); k++) {
+				Placement &p = treePlacements[k];
+				if (p.type != t)
+					continue;
+				if (glm::distance(p.position, boatPosition) > treeDrawDistance)
+					continue;
+				treeCard[t].render(vp, placementMatrix(p));
+			}
+		}
+		for (int t = 0; t < bushTypeCount; t++) {
+			for (size_t k = 0; k < bushPlacements.size(); k++) {
+				Placement &p = bushPlacements[k];
+				if (p.type != t)
+					continue;
+				if (glm::distance(p.position, boatPosition) > bushDrawDistance)
+					continue;
+				bush[t].render(vp, placementMatrix(p));
+			}
+		}
+		glEnable(GL_CULL_FACE);
 
 		// The boat model lies along x, so turn it to face the heading
 		// lowered slightly so the hull sits in the water
@@ -866,6 +1245,15 @@ int main(void)
 	sky.cleanup();
 	water.cleanup();
 	boat.cleanup();
+	bank.cleanup();
+	for (int t = 0; t < treeTypeCount; t++)
+	{
+		if (treeSolidFile[t] != NULL)
+			treeSolid[t].cleanup();
+		treeCard[t].cleanup();
+	}
+	for (int t = 0; t < bushTypeCount; t++)
+		bush[t].cleanup();
 
 	// Close OpenGL window and terminate GLFW
 	glfwTerminate();

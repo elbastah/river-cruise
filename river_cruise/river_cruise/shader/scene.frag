@@ -12,14 +12,26 @@ uniform vec3 lightIntensity;
 
 const float pi = 3.14159265359;
 const float exposure = 500;
+const float ambient = 0.2;
 
 void main()
 {
-	vec3 color = texture(textureSampler, uv).rgb;
+    vec4 texel = texture(textureSampler, uv);
+   	if (texel.a < 0.5)
+   	    discard;
+
+    vec3 color = texel.rgb;
 
 	// lighting, tone mapping, gamma correction
 	vec3 r = lightPosition - worldPosition;
-	finalColor = (color / pi) * (max(0.0, dot(normalize(worldNormal), normalize(r)))) * lightIntensity / (4*pi*dot(r, r));
+
+    // fix colourless canopy
+	vec3 n = normalize(worldNormal);
+    	if (!gl_FrontFacing)
+    		n = -n;
+    float shade = ambient + max(0.0, dot(n, normalize(r)));
+
+	finalColor = (color / pi) * shade * lightIntensity / (4*pi*dot(r, r));
 
 	finalColor = finalColor*exposure;
 	finalColor = finalColor / (1.0 + finalColor);
