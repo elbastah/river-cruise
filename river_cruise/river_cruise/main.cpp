@@ -57,8 +57,8 @@ static GLuint depthSamplerID;
 // boat
 static glm::vec3 boatPosition(0.0f, 0.0f, 0.0f);
 static float boatHeading = 0.0f;	// radians, 0 = facing -z
-static float boatSpeed = 0.0f;		// metres per second along the heading
-static float boatTurnRate = 0.0f;	// radians per second
+static float boatSpeed = 0.0f;
+static float boatTurnRate = 0.0f;
 
 // rowing, key press triggers impulse, drag slows the boat again
 static const float rowImpulse = 0.9f;
@@ -67,6 +67,28 @@ static const float maxSpeed = 5.0f;
 static const float drag = 0.8f;
 static const float turnDrag = 2.5f;
 static const float maxTurnRate = 1.0f;
+
+static const glm::vec3 oarPivotLeft(-0.378f, 0.667f, -0.650f);
+static const glm::vec3 oarPivotRight(-0.358f, 0.693f, 0.642f);
+static const float oarStrokeAngle = 0.40f;
+static const float oarStrokeRate = 1.1f;
+static const float oarTurnAngle = 0.55f;
+static float oarPhase = 0.0f;
+
+// Shark fin, on a key press: it overtakes the boat, then sinks again
+static const float finSpeed = 9.0f;
+static const float finDuration = 6.0f;
+static const float finBackDepth = 1.08f;
+static const float finRise = 0.67f;
+static const float finSideOffset = 2.4f;
+static const float finTailOffset = -3.23f;
+static const float finTailDrop = -0.13f;
+static const float finTailSway = 0.32f;
+static const float finTailRate = 3.2f;
+static float finTimer = -1.0f;			// negative when there is no fin
+static float finHeading = 0.0f;
+static glm::vec3 finStart(0.0f, 0.0f, 0.0f);
+static glm::vec3 finForward(0.0f, 0.0f, -1.0f);
 
 // river
 static const float riverHalfWidth = 4.0f;
@@ -1176,6 +1198,264 @@ struct Jungle {
 	}
 };
 
+// shark
+struct Fin {
+	std::vector<GLfloat> vertex_buffer_data;
+	std::vector<GLfloat> uv_buffer_data;
+	std::vector<GLfloat> normal_buffer_data;
+	std::vector<GLuint> index_buffer_data;
+
+	// where each piece sits in the index buffer, so the three can be drawn
+	// separately, each on its own matrix
+	int dorsalFirst, dorsalCount;
+	int tailFirst, tailCount;
+	int bodyFirst, bodyCount;
+	int tailBodyFirst, tailBodyCount;
+
+	GLuint vertexArrayID;
+	GLuint vertexBufferID;
+	GLuint uvBufferID;
+	GLuint normalBufferID;
+	GLuint indexBufferID;
+	GLuint textureID;
+
+	GLuint mvpMatrixID;
+	GLuint modelMatrixID;
+	GLuint lightPositionID;
+	GLuint lightIntensityID;
+	GLuint uvScrollID;
+	GLuint shadowedID;
+	GLuint lightMatrixID;
+	GLuint shadowMapID;
+	GLuint textureSamplerID;
+	GLuint programID;
+
+	void addVertex(float px, float py, float pz, float nx, float ny, float nz, float v) {
+		vertex_buffer_data.push_back(px);
+		vertex_buffer_data.push_back(py);
+		vertex_buffer_data.push_back(pz);
+		normal_buffer_data.push_back(nx);
+		normal_buffer_data.push_back(ny);
+		normal_buffer_data.push_back(nz);
+		uv_buffer_data.push_back(0.5f);
+		uv_buffer_data.push_back(v);
+	}
+
+	void addFace(glm::vec3 a, glm::vec3 b, glm::vec3 c, float v) {
+		glm::vec3 n = glm::normalize(glm::cross(b - a, c - a));
+		int base = (int)vertex_buffer_data.size() / 3;
+		addVertex(a.x, a.y, a.z, n.x, n.y, n.z, v);
+		addVertex(b.x, b.y, b.z, n.x, n.y, n.z, v);
+		addVertex(c.x, c.y, c.z, n.x, n.y, n.z, v);
+		index_buffer_data.push_back(base);
+		index_buffer_data.push_back(base + 1);
+		index_buffer_data.push_back(base + 2);
+	}
+
+	// fin = flattened pyramid
+	void addBlade(float front, float back, float tipX, float tipY, float halfWidth, float v) {
+		glm::vec3 nose(front, 0.0f, 0.0f);
+		glm::vec3 left(back, 0.0f, halfWidth);
+		glm::vec3 right(back, 0.0f, -halfWidth);
+		glm::vec3 tip(tipX, tipY, 0.0f);
+
+		addFace(nose, right, tip, v);
+		addFace(right, left, tip, v);
+		addFace(left, nose, tip, v);
+		addFace(nose, left, right, v);
+	}
+
+	void addBody(const GLfloat *stations, int count, float v) {
+		int base = (int)vertex_buffer_data.size() / 3;
+		for (int i = 0; i < count; i++) {
+			addVertex(stations[2 * i], 0.0f,  stations[2 * i + 1], 0.0f, 1.0f, 0.0f, v);
+			addVertex(stations[2 * i], 0.0f, -stations[2 * i + 1], 0.0f, 1.0f, 0.0f, v);
+		}
+		for (int i = 0; i + 1 < count; i++) {
+			int a = base + 2 * i;
+			index_buffer_data.push_back(a);
+			index_buffer_data.push_back(a + 3);
+			index_buffer_data.push_back(a + 2);
+			index_buffer_data.push_back(a);
+			index_buffer_data.push_back(a + 1);
+			index_buffer_data.push_back(a + 3);
+		}
+	}
+
+	void initialize() {
+		// back half swings with the tail
+		static const GLfloat bodyStations[] = {
+			2.48f,  0.05f,    2.31f,  0.21f,    2.10f,  0.34f,
+			1.82f,  0.49f,    1.47f,  0.57f,    1.08f,  0.68f,
+			0.70f,  0.70f,    0.39f,  1.21f,    0.14f,  1.50f,
+		   -0.04f,  1.65f,   -0.21f,  1.76f,   -0.38f,  1.18f,
+		   -0.60f,  0.59f,   -0.84f,  0.56f,   -1.16f,  0.52f,
+		   -1.57f,  0.46f,   -2.07f,  0.40f,   -2.55f,  0.32f,
+		   -3.04f,  0.27f,   -3.23f,  0.24f
+	   };
+
+		// measured from the hinge, so the same angle turns both
+		static const GLfloat tailStations[] = {
+			0.25f,  0.28f,    0.00f,  0.24f,   -0.23f,  0.20f,
+		   -0.59f,  0.12f,   -0.87f,  0.11f,   -1.07f,  0.05f,
+		   -1.21f,  0.03f,   -1.28f,  0.02f
+	   };
+
+		dorsalFirst = (int)index_buffer_data.size();
+		addBlade(0.00f, -1.65f, -0.99f, 1.00f, 0.13f, 0.125f);
+		dorsalCount = (int)index_buffer_data.size() - dorsalFirst;
+
+		tailFirst = (int)index_buffer_data.size();
+		addBlade(0.00f, -0.76f, -1.33f, 1.02f, 0.07f, 0.125f);
+		tailCount = (int)index_buffer_data.size() - tailFirst;
+
+		bodyFirst = (int)index_buffer_data.size();
+		addBody(bodyStations, 20, 0.625f);
+		bodyCount = (int)index_buffer_data.size() - bodyFirst;
+
+		tailBodyFirst = (int)index_buffer_data.size();
+		addBody(tailStations, 8, 0.625f);
+		tailBodyCount = (int)index_buffer_data.size() - tailBodyFirst;
+
+		glGenVertexArrays(1, &vertexArrayID);
+		glBindVertexArray(vertexArrayID);
+
+		glGenBuffers(1, &vertexBufferID);
+		glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
+		glBufferData(GL_ARRAY_BUFFER, vertex_buffer_data.size() * sizeof(GLfloat), vertex_buffer_data.data(), GL_STATIC_DRAW);
+
+		glGenBuffers(1, &uvBufferID);
+		glBindBuffer(GL_ARRAY_BUFFER, uvBufferID);
+		glBufferData(GL_ARRAY_BUFFER, uv_buffer_data.size() * sizeof(GLfloat), uv_buffer_data.data(), GL_STATIC_DRAW);
+
+		glGenBuffers(1, &normalBufferID);
+		glBindBuffer(GL_ARRAY_BUFFER, normalBufferID);
+		glBufferData(GL_ARRAY_BUFFER, normal_buffer_data.size() * sizeof(GLfloat), normal_buffer_data.data(), GL_STATIC_DRAW);
+
+		glGenBuffers(1, &indexBufferID);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER, index_buffer_data.size() * sizeof(GLuint), index_buffer_data.data(), GL_STATIC_DRAW);
+
+		programID = LoadShadersFromFile("../river_cruise/shader/scene.vert", "../river_cruise/shader/scene.frag");
+		if (programID == 0)
+		{
+			std::cerr << "Failed to load shaders." << std::endl;
+		}
+
+		mvpMatrixID = glGetUniformLocation(programID, "MVP");
+		modelMatrixID = glGetUniformLocation(programID, "M");
+		textureSamplerID = glGetUniformLocation(programID, "textureSampler");
+		lightPositionID = glGetUniformLocation(programID, "lightPosition");
+		lightIntensityID = glGetUniformLocation(programID, "lightIntensity");
+		uvScrollID = glGetUniformLocation(programID, "uvScroll");
+		shadowedID = glGetUniformLocation(programID, "shadowed");
+		lightMatrixID = glGetUniformLocation(programID, "lightVP");
+		shadowMapID = glGetUniformLocation(programID, "shadowMap");
+
+		// Two texels - grey fin + dark water
+		static const unsigned char texels[16] = {
+			64, 70, 76, 255,
+			64, 70, 76, 255,
+			14, 23, 22, 255,
+			46, 81, 79, 255
+		};
+		glGenTextures(1, &textureID);
+		glBindTexture(GL_TEXTURE_2D, textureID);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	}
+
+	void bind() {
+		glBindVertexArray(vertexArrayID);
+
+		glEnableVertexAttribArray(0);
+		glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
+		glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, 0);
+
+		glEnableVertexAttribArray(1);
+		glBindBuffer(GL_ARRAY_BUFFER, uvBufferID);
+		glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, 0);
+
+		glEnableVertexAttribArray(2);
+		glBindBuffer(GL_ARRAY_BUFFER, normalBufferID);
+		glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 0, 0);
+
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
+	}
+
+	void unbind() {
+		glDisableVertexAttribArray(0);
+		glDisableVertexAttribArray(1);
+		glDisableVertexAttribArray(2);
+	}
+
+	void drawPart(glm::mat4 cameraMatrix, glm::mat4 modelMatrix, int first, int count) {
+		glm::mat4 mvp = cameraMatrix * modelMatrix;
+		glUniformMatrix4fv(mvpMatrixID, 1, GL_FALSE, &mvp[0][0]);
+		glUniformMatrix4fv(modelMatrixID, 1, GL_FALSE, &modelMatrix[0][0]);
+		glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_INT, (void*)(first * sizeof(GLuint)));
+	}
+
+	void render(glm::mat4 cameraMatrix, glm::mat4 modelMatrix, glm::mat4 tailMatrix, glm::mat4 patchMatrix, glm::mat4 tailPatchMatrix, float fade) {
+		glUseProgram(programID);
+		bind();
+
+		glUniform3fv(lightPositionID, 1, &lightPosition[0]);
+		glUniform3fv(lightIntensityID, 1, &lightIntensity[0]);
+		glUniform1f(uvScrollID, 0.0f);
+		glUniform1f(shadowedID, 1.0f);
+
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, textureID);
+		glUniform1i(textureSamplerID, 0);
+
+		// where the sun sees from, and what it saw
+		glUniformMatrix4fv(lightMatrixID, 1, GL_FALSE, &lightVP[0][0]);
+		glActiveTexture(GL_TEXTURE1);
+		glBindTexture(GL_TEXTURE_2D, depthTexture);
+		glUniform1i(shadowMapID, 1);
+
+		drawPart(cameraMatrix, modelMatrix, dorsalFirst, dorsalCount);
+		drawPart(cameraMatrix, tailMatrix, tailFirst, tailCount);
+		glUniform1f(uvScrollID, fade * 0.25f);
+		drawPart(cameraMatrix, patchMatrix, bodyFirst, bodyCount);
+		drawPart(cameraMatrix, tailPatchMatrix, tailBodyFirst, tailBodyCount);
+		unbind();
+	}
+
+	// Only the fins cast shadows
+	void renderDepth(glm::mat4 lightMatrix, glm::mat4 modelMatrix, glm::mat4 tailMatrix) {
+		glUseProgram(depthProgramID);
+		bind();
+
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, textureID);
+		glUniform1i(depthSamplerID, 0);
+
+		glm::mat4 depthMVP = lightMatrix * modelMatrix;
+		glUniformMatrix4fv(depthMatrixID, 1, GL_FALSE, &depthMVP[0][0]);
+		glDrawElements(GL_TRIANGLES, dorsalCount, GL_UNSIGNED_INT, (void*)(dorsalFirst * sizeof(GLuint)));
+
+		depthMVP = lightMatrix * tailMatrix;
+		glUniformMatrix4fv(depthMatrixID, 1, GL_FALSE, &depthMVP[0][0]);
+		glDrawElements(GL_TRIANGLES, tailCount, GL_UNSIGNED_INT, (void*)(tailFirst * sizeof(GLuint)));
+
+		unbind();
+	}
+
+	void cleanup() {
+		glDeleteBuffers(1, &vertexBufferID);
+		glDeleteBuffers(1, &uvBufferID);
+		glDeleteBuffers(1, &normalBufferID);
+		glDeleteBuffers(1, &indexBufferID);
+		glDeleteVertexArrays(1, &vertexArrayID);
+		glDeleteTextures(1, &textureID);
+		glDeleteProgram(programID);
+	}
+};
+
+
 // Which way the boat is pointing
 static glm::vec3 boatForward() {
 	return glm::vec3(sin(boatHeading), 0.0f, -cos(boatHeading));
@@ -1185,7 +1465,7 @@ static glm::vec3 boatForward() {
 static void moveBoat(float deltaTime) {
 	boatHeading += boatTurnRate * deltaTime;
 	boatPosition += boatForward() * boatSpeed * deltaTime;
-
+	oarPhase += boatSpeed * deltaTime * oarStrokeRate;
 	boatSpeed -= boatSpeed * drag * deltaTime;
 	boatTurnRate -= boatTurnRate * turnDrag * deltaTime;
 
@@ -1200,6 +1480,70 @@ static void moveBoat(float deltaTime) {
 static glm::mat4 boatMatrix() {
 	glm::mat4 m = glm::translate(glm::mat4(1.0f), boatPosition + glm::vec3(0.0f, -0.12f, 0.0f));
 	return glm::rotate(m, glm::radians(90.0f) - boatHeading, glm::vec3(0.0f, 1.0f, 0.0f));
+}
+
+// Both oars turn about their own rowlock, by one shared angle: they sweep with
+// the rowing, and lean to one side as the boat turns
+static glm::mat4 oarMatrix(glm::vec3 pivot, float mirror) {
+	// mirror oars on forward movement
+	float angle = mirror * sinf(oarPhase) * oarStrokeAngle - boatTurnRate * oarTurnAngle;
+	glm::mat4 m = glm::translate(boatMatrix(), pivot);
+	return glm::rotate(m, angle, glm::vec3(0.0f, 1.0f, 0.0f));
+}
+
+// The fin sets off behind the boat and off to one side, then overtakes it
+static void startFin() {
+	glm::vec3 forward = boatForward();
+	glm::vec3 right = glm::vec3(-forward.z, 0.0f, forward.x);
+	float side = boatPosition.x > 0.0f ? -1.0f : 1.0f;
+	finStart = boatPosition - forward * 20.0f + right * (finSideOffset * side);
+	finForward = forward;
+	finHeading = boatHeading;
+	finTimer = 0.0f;
+}
+
+static void moveFin(float deltaTime) {
+	if (finTimer < 0.0f)
+		return;
+	finTimer += deltaTime;
+	if (finTimer > finDuration)
+		finTimer = -1.0f;
+}
+
+static float finTailAngle() {
+	return finTailSway * sinf(finTailRate * finTimer);
+}
+
+static glm::mat4 finMatrix() {
+	glm::vec3 p = finStart + finForward * (finSpeed * finTimer);
+	p.y = finRise * sinf(3.14159265f * finTimer / finDuration) - finBackDepth;
+	glm::mat4 m = glm::translate(glm::mat4(1.0f), p);
+	return glm::rotate(m, glm::radians(90.0f) - finHeading, glm::vec3(0.0f, 1.0f, 0.0f));
+}
+
+// The dark patch stays on the surface while the fin rises and sinks through it
+static glm::mat4 finPatchMatrix() {
+	glm::vec3 p = finStart + finForward * (finSpeed * finTimer);
+	p.y = 0.02f;
+	glm::mat4 m = glm::translate(glm::mat4(1.0f), p);
+	return glm::rotate(m, glm::radians(90.0f) - finHeading, glm::vec3(0.0f, 1.0f, 0.0f));
+}
+
+// The tail fin sits behind the dorsal and sweeps slowly from side to side
+static glm::mat4 finTailMatrix() {
+	glm::mat4 m = glm::translate(finMatrix(), glm::vec3(finTailOffset, finTailDrop, 0.0f));
+	return glm::rotate(m, finTailAngle(), glm::vec3(0.0f, 1.0f, 0.0f));
+}
+
+static glm::mat4 finTailPatchMatrix() {
+	glm::mat4 m = glm::translate(finPatchMatrix(), glm::vec3(finTailOffset, 0.01f, 0.0f));
+	return glm::rotate(m, finTailAngle(), glm::vec3(0.0f, 1.0f, 0.0f));
+}
+
+// gradually fade out the body's shadow
+static float finFade() {
+	float t = (finTimer - finDuration * 0.75f) / (finDuration * 0.25f);
+	return t < 0.0f ? 0.0f : t;
 }
 
 static void initializeShadowMap() {
@@ -1292,6 +1636,13 @@ int main(void)
 	Model boat;
 	boat.initialize("../river_cruise/model/boat/boat.gltf");
 
+	Model oarLeft, oarRight;
+	oarLeft.initialize("../river_cruise/model/boat/oar_left.gltf");
+	oarRight.initialize("../river_cruise/model/boat/oar_right.gltf");
+
+	Fin fin;
+	fin.initialize();
+
 	// Camera setup
 	glm::mat4 viewMatrix, projectionMatrix;
 	projectionMatrix = glm::perspective(glm::radians(FoV), (float)windowWidth / windowHeight, zNear, zFar);
@@ -1315,6 +1666,7 @@ int main(void)
 		lastTime = currentTime;
 
 		moveBoat(deltaTime);
+		moveFin(deltaTime);
 		jungle.flow(deltaTime);
 
 		// the sun stays above the boat, so the river is lit the same wherever we are
@@ -1322,7 +1674,7 @@ int main(void)
 
 		// the camera sits in the boat, looking ahead
 		glm::vec3 forward = boatForward();
-		eye_center = boatPosition + glm::vec3(0.0f, 1.1f, 0.0f) - forward * 0.6f;
+		eye_center = boatPosition + glm::vec3(0.0f, 1.1f, 0.0f) - forward * 2.0f;
 		viewMatrix = glm::lookAt(eye_center, eye_center + forward, up);
 		glm::mat4 vp = projectionMatrix * viewMatrix;
 
@@ -1338,6 +1690,10 @@ int main(void)
 		glPolygonOffset(2.0f, 4.0f);
 		jungle.renderDepth(lightVP);
 		boat.renderDepth(lightVP, boatMatrix());
+		oarLeft.renderDepth(lightVP, oarMatrix(oarPivotLeft, 1.0f));
+		oarRight.renderDepth(lightVP, oarMatrix(oarPivotRight, -1.0f));
+		if (finTimer >= 0.0f)
+			fin.renderDepth(lightVP, finMatrix(), finTailMatrix());
 		glDisable(GL_POLYGON_OFFSET_FILL);
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 		glViewport(0, 0, framebufferWidth, framebufferHeight);
@@ -1346,6 +1702,10 @@ int main(void)
 		sky.render(vp, eye_center);
 		jungle.render(vp);
 		boat.render(vp, boatMatrix());
+		oarLeft.render(vp, oarMatrix(oarPivotLeft, 1.0f));
+		oarRight.render(vp, oarMatrix(oarPivotRight, -1.0f));
+		if (finTimer >= 0.0f)
+			fin.render(vp, finMatrix(), finTailMatrix(), finPatchMatrix(), finTailPatchMatrix(), finFade());
 
 		// FPS tracking
 		// Count number of frames over a few seconds and take average
@@ -1373,6 +1733,9 @@ int main(void)
 	sky.cleanup();
 	jungle.cleanup();
 	boat.cleanup();
+	oarLeft.cleanup();
+	oarRight.cleanup();
+	fin.cleanup();
 
 	glDeleteFramebuffers(1, &depthFBO);
 	glDeleteTextures(1, &depthTexture);
@@ -1414,6 +1777,9 @@ static void key_callback(GLFWwindow *window, int key, int scancode, int action, 
 		if (boatTurnRate > maxTurnRate)
 			boatTurnRate = maxTurnRate;
 	}
+
+	if (key == GLFW_KEY_F && action == GLFW_PRESS)
+		startFin();
 
 	if (key == GLFW_KEY_R && action == GLFW_PRESS)
 	{

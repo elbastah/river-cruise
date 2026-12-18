@@ -76,3 +76,4 @@ A smooth `NORMAL` attribute is also included. The Lab 3 loader ignores it ("vaa 
 - "Tree" (tree-24), https://opengameart.org/content/tree-24: **author and licence to confirm on the page.**
 - "Saguaro cactus model", https://opengameart.org/content/saguaro-cactus-model: **author and licence to confirm on the page.**
 - The cave rock texture, sand floor and dune backdrops were generated procedurally for this project.
+- - "Great White Shark in Realistic Swimming Pose" by Pigcraft (https://sketchfab.com/3d-models/great-white-shark-in-realistic-swimming-pose-cf6b98df2ab64646b4599c2b1fab4911) (CC BY 4.0). Not shipped: used only as a reference to trace the fin and body outlines, which are generated in code.
