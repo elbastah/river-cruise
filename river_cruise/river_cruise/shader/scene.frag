@@ -9,6 +9,9 @@ out vec3 finalColor;
 uniform sampler2D textureSampler;
 uniform vec3 lightPosition;
 uniform vec3 lightIntensity;
+uniform mat4 lightVP;
+uniform sampler2D shadowMap;
+uniform float shadowed;
 
 const float pi = 3.14159265359;
 const float exposure = 500;
@@ -23,13 +26,38 @@ void main()
     vec3 color = texel.rgb;
 
 	// lighting, tone mapping, gamma correction
-	vec3 r = lightPosition - worldPosition;
+    vec3 r = lightPosition - worldPosition;
 
     // fix colourless canopy
-	vec3 n = normalize(worldNormal);
+    vec3 n = normalize(worldNormal);
     	if (!gl_FrontFacing)
     		n = -n;
-    float shade = ambient + max(0.0, dot(n, normalize(r)));
+    float sun = max(0.0, dot(n, normalize(r)));
+    
+    // is anything standing between this point and the sun
+    float shadow = 1.0;
+    if (shadowed > 0.5)
+    {
+        vec4 lightProjection = lightVP * vec4(worldPosition, 1);
+        vec3 ndc = lightProjection.xyz / lightProjection.w;
+        if (abs(ndc.x) <= 1.0 && abs(ndc.y) <= 1.0 && abs(ndc.z) <= 1.0)
+        {
+            vec3 depth = (ndc * 0.5f) + 0.5f;
+            // average pixel light with neighbours for better shadows
+            vec2 step = 1.0 / vec2(textureSize(shadowMap, 0));
+            float sum = 0.0;
+            for (int y = -1; y <= 1; y++)
+                for (int x = -1; x <= 1; x++)
+                {
+                    float existingDepth = texture(shadowMap, depth.xy + vec2(x, y) * step).r;
+                    sum += (depth.z >= existingDepth + 2e-3) ? 0.2 : 1.0;
+                }
+            shadow = sum / 9.0;
+        }
+    }
+
+    // only the sun is blocked; the ambient term is skylight, which is not
+    float shade = ambient + sun * shadow;
 
 	finalColor = (color / pi) * shade * lightIntensity / (4*pi*dot(r, r));
 

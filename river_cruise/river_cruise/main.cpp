@@ -32,10 +32,27 @@ static float FoV = 45.0f;
 static float zNear = 0.1f;
 static float zFar = 300.0f;
 
-// Lighting "sun"
-static glm::vec3 lightOffset(60.0f, 200.0f, 60.0f);
+// Lighting "sun", extremely high up to fix shadow dancing
+static glm::vec3 lightOffset(600.0f, 2000.0f, 600.0f);
 static glm::vec3 lightPosition = lightOffset;
-static glm::vec3 lightIntensity(2600.0f, 2600.0f, 2600.0f);
+static glm::vec3 lightIntensity(260000.0f, 260000.0f, 260000.0f);
+
+// Shadow mapping
+static const int shadowMapSize = 4096;
+static int framebufferWidth = 0;
+static int framebufferHeight = 0;
+static const float shadowRadius = 60.0f;
+static const glm::vec3 lightUp(0.0f, 0.0f, 1.0f);
+static const float shadowExtent = shadowRadius * 1.2f;
+static const float depthNear = 2080.0f;
+static const float depthFar = 2280.0f;
+static glm::mat4 lightVP;
+
+static GLuint depthFBO;
+static GLuint depthTexture;
+static GLuint depthProgramID;
+static GLuint depthMatrixID;
+static GLuint depthSamplerID;
 
 // boat
 static glm::vec3 boatPosition(0.0f, 0.0f, 0.0f);
@@ -66,8 +83,8 @@ static std::vector<glm::vec3> riverRight;		// across the river, to the right
 // The banks
 static const float bankSlopeWidth = 2.0f;	// how far the slope reaches back from the water
 static const float bankHeight = 0.6f;		// how far the ground sits above the water
-static const float backdropAcross = 30.0f;	// how far out the painted forest stands
-static const float backdropHeight = 16.0f;	// how tall it is
+static const float backdropAcross = 24.0f;	// how far out the painted forest stands
+static const float backdropHeight = 13.0f;	// how tall it is, kept in proportion to the distance
 static const float backdropTile = 80.0f;	// metres of river per repeat of the texture
 static const float bankGroundWidth = 40.0f;	// how far the flat ground reaches back
 
@@ -317,7 +334,10 @@ struct Model {
 	GLuint modelMatrixID;
 	GLuint lightPositionID;
 	GLuint lightIntensityID;
+	GLuint lightMatrixID;
+	GLuint shadowMapID;
 	GLuint uvScrollID;
+	GLuint shadowedID;
 	GLuint textureSamplerID;
 	GLuint textureID;
 	GLuint programID;
@@ -377,6 +397,9 @@ struct Model {
 		lightPositionID = glGetUniformLocation(programID, "lightPosition");
 		lightIntensityID = glGetUniformLocation(programID, "lightIntensity");
 		uvScrollID = glGetUniformLocation(programID, "uvScroll");
+		shadowedID = glGetUniformLocation(programID, "shadowed");
+		lightMatrixID = glGetUniformLocation(programID, "lightVP");
+		shadowMapID = glGetUniformLocation(programID, "shadowMap");
 	}
 
 	void bindMesh(std::vector<PrimitiveObject> &primitiveObjects,
@@ -484,8 +507,7 @@ struct Model {
 					glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
 					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-					//glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
 					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
 					GLenum format = GL_RGBA;
@@ -514,7 +536,7 @@ struct Model {
 					// keep texture id for rendering
 					textureID = texid;
 					// Mipmapping
-					//glGenerateMipmap(GL_TEXTURE_2D);
+					glGenerateMipmap(GL_TEXTURE_2D);
 
 				}
 			}
@@ -611,10 +633,30 @@ struct Model {
 
 		// Only the water slides its texture
 		glUniform1f(uvScrollID, 0.0f);
+		glUniform1f(shadowedID, 1.0f);
 
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, textureID);
 		glUniform1i(textureSamplerID, 0);
+
+		// where the sun sees from, and what it saw
+		glUniformMatrix4fv(lightMatrixID, 1, GL_FALSE, &lightVP[0][0]);
+		glActiveTexture(GL_TEXTURE1);
+		glBindTexture(GL_TEXTURE_2D, depthTexture);
+		glUniform1i(shadowMapID, 1);
+
+		drawModel(primitiveObjects, model);
+	}
+
+	// Pass 1
+	void renderDepth(glm::mat4 lightMatrix, glm::mat4 modelMatrix) {
+		glUseProgram(depthProgramID);
+
+		glm::mat4 depthMVP = lightMatrix * modelMatrix;
+		glUniformMatrix4fv(depthMatrixID, 1, GL_FALSE, &depthMVP[0][0]);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, textureID);
+		glUniform1i(depthSamplerID, 0);
 
 		drawModel(primitiveObjects, model);
 	}
@@ -644,15 +686,20 @@ struct Strip {
 	GLuint lightPositionID;
 	GLuint lightIntensityID;
 	GLuint uvScrollID;
+	GLuint shadowedID;
 	GLuint textureSamplerID;
 	GLuint programID;
+	GLuint lightMatrixID;
+	GLuint shadowMapID;
 
 	float tileLength;	// metres of river per repeat of the texture
 	float uvScroll;		// how far the texture has slid, only for the water
+	float shadowed;		// 0 for the backdrop, which takes no shadows
 
 	void begin(float tile) {
 		tileLength = tile;
 		uvScroll = 0.0f;
+		shadowed = 1.0f;
 	}
 
 	void addLane(float offsetA, float heightA, float offsetB, float heightB) {
@@ -779,7 +826,9 @@ struct Strip {
 		lightPositionID = glGetUniformLocation(programID, "lightPosition");
 		lightIntensityID = glGetUniformLocation(programID, "lightIntensity");
 		uvScrollID = glGetUniformLocation(programID, "uvScroll");
-
+		shadowedID = glGetUniformLocation(programID, "shadowed");
+		lightMatrixID = glGetUniformLocation(programID, "lightVP");
+		shadowMapID = glGetUniformLocation(programID, "shadowMap");
 		textureID = LoadTextureTileBox(texturePath);
 	}
 
@@ -809,10 +858,17 @@ struct Strip {
 		glUniform3fv(lightPositionID, 1, &lightPosition[0]);
 		glUniform3fv(lightIntensityID, 1, &lightIntensity[0]);
 		glUniform1f(uvScrollID, uvScroll);
+		glUniform1f(shadowedID, shadowed);
 
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, textureID);
 		glUniform1i(textureSamplerID, 0);
+
+		// where the sun sees from, and what it saw
+		glUniformMatrix4fv(lightMatrixID, 1, GL_FALSE, &lightVP[0][0]);
+		glActiveTexture(GL_TEXTURE1);
+		glBindTexture(GL_TEXTURE_2D, depthTexture);
+		glUniform1i(shadowMapID, 1);
 
 		glDrawElements(GL_TRIANGLES, (GLsizei)index_buffer_data.size(), GL_UNSIGNED_INT, (void*)0);
 
@@ -867,6 +923,8 @@ struct Landscape {
 		bank.upload(groundTexture);
 
 		backdrop.begin(backdropTile);
+		// don't put shadows on a painted backdrop
+		backdrop.shadowed = 0.0f;
 		backdrop.addWall(-1.0f, backdropAcross, bankHeight, backdropHeight);
 		backdrop.addWall(1.0f, backdropAcross, bankHeight, backdropHeight);
 		backdrop.upload(backdropTexture);
@@ -1037,13 +1095,21 @@ struct Jungle {
 	// already hidden behind them, and the cards last.
 	void render(glm::mat4 cameraMatrix) {
 		land.renderGround(cameraMatrix);
-		renderSolid(cameraMatrix);
+		renderSolid(cameraMatrix, false);
 		land.renderBackdrop(cameraMatrix);
-		renderCards(cameraMatrix);
+		renderCards(cameraMatrix, false);
 	}
 
-	// trees
-	void renderSolid(glm::mat4 cameraMatrix) {
+	// Pass 1
+	void renderDepth(glm::mat4 lightMatrix) {
+		renderSolid(lightMatrix, true);
+		renderCards(lightMatrix, true);
+	}
+
+	// trees.
+	void renderSolid(glm::mat4 matrix, bool depth) {
+		float reach = depth ? shadowRadius : treeDrawDistance;
+
 		for (int t = 0; t < treeTypes; t++) {
 			if (!hasTrunk[t])
 				continue;
@@ -1051,15 +1117,21 @@ struct Jungle {
 				Placement &p = trees[k];
 				if (p.type != t)
 					continue;
-				if (glm::distance(p.position, boatPosition) > treeDrawDistance)
+				if (glm::distance(p.position, boatPosition) > reach)
 					continue;
-				treeSolid[t].render(cameraMatrix, placementMatrix(p));
+				if (depth)
+					treeSolid[t].renderDepth(matrix, placementMatrix(p));
+				else
+					treeSolid[t].render(matrix, placementMatrix(p));
 			}
 		}
 	}
 
 	// leaves
-	void renderCards(glm::mat4 cameraMatrix) {
+	void renderCards(glm::mat4 matrix, bool depth) {
+		float treeReach = depth ? shadowRadius : treeDrawDistance;
+		float bushReach = depth ? shadowRadius : bushDrawDistance;
+
 		glDisable(GL_CULL_FACE);
 
 		for (int t = 0; t < treeTypes; t++) {
@@ -1067,9 +1139,12 @@ struct Jungle {
 				Placement &p = trees[k];
 				if (p.type != t)
 					continue;
-				if (glm::distance(p.position, boatPosition) > treeDrawDistance)
+				if (glm::distance(p.position, boatPosition) > treeReach)
 					continue;
-				treeCard[t].render(cameraMatrix, placementMatrix(p));
+				if (depth)
+					treeCard[t].renderDepth(matrix, placementMatrix(p));
+				else
+					treeCard[t].render(matrix, placementMatrix(p));
 			}
 		}
 		for (int t = 0; t < bushTypes; t++) {
@@ -1077,9 +1152,12 @@ struct Jungle {
 				Placement &p = bushes[k];
 				if (p.type != t)
 					continue;
-				if (glm::distance(p.position, boatPosition) > bushDrawDistance)
+				if (glm::distance(p.position, boatPosition) > bushReach)
 					continue;
-				bush[t].render(cameraMatrix, placementMatrix(p));
+				if (depth)
+					bush[t].renderDepth(matrix, placementMatrix(p));
+				else
+					bush[t].render(matrix, placementMatrix(p));
 			}
 		}
 
@@ -1122,6 +1200,42 @@ static void moveBoat(float deltaTime) {
 static glm::mat4 boatMatrix() {
 	glm::mat4 m = glm::translate(glm::mat4(1.0f), boatPosition + glm::vec3(0.0f, -0.12f, 0.0f));
 	return glm::rotate(m, glm::radians(90.0f) - boatHeading, glm::vec3(0.0f, 1.0f, 0.0f));
+}
+
+static void initializeShadowMap() {
+	glfwGetFramebufferSize(window, &framebufferWidth, &framebufferHeight);
+
+	glGenTextures(1, &depthTexture);
+	glBindTexture(GL_TEXTURE_2D, depthTexture);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, shadowMapSize, shadowMapSize, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+	// anything off the edge of the map reads as the furthest depth, so it is lit
+	float border[] = {
+		1.0f, 1.0f, 1.0f, 1.0f
+	};
+	glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border);
+
+	glGenFramebuffers(1, &depthFBO);
+	glBindFramebuffer(GL_FRAMEBUFFER, depthFBO);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depthTexture, 0);
+
+	glDrawBuffer(GL_NONE);
+	glReadBuffer(GL_NONE);
+
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+	depthProgramID = LoadShadersFromFile("../river_cruise/shader/depth.vert", "../river_cruise/shader/depth.frag");
+	if (depthProgramID == 0)
+	{
+		std::cerr << "Failed to load depth shaders." << std::endl;
+	}
+
+	depthMatrixID = glGetUniformLocation(depthProgramID, "depthMatrix");
+	depthSamplerID = glGetUniformLocation(depthProgramID, "textureSampler");
 }
 
 int main(void)
@@ -1167,6 +1281,7 @@ int main(void)
 	glEnable(GL_CULL_FACE);
 
 	buildCentreLine();
+	initializeShadowMap();
 
 	Skybox sky;
 	sky.initialize();
@@ -1180,6 +1295,9 @@ int main(void)
 	// Camera setup
 	glm::mat4 viewMatrix, projectionMatrix;
 	projectionMatrix = glm::perspective(glm::radians(FoV), (float)windowWidth / windowHeight, zNear, zFar);
+	// sun's camera
+	glm::mat4 lightViewMatrix, lightProjectionMatrix;
+	lightProjectionMatrix = glm::ortho(-shadowExtent, shadowExtent, -shadowExtent, shadowExtent, depthNear, depthFar);
 
 	// Time and frame rate tracking
 	static double lastTime = glfwGetTime();
@@ -1208,6 +1326,23 @@ int main(void)
 		viewMatrix = glm::lookAt(eye_center, eye_center + forward, up);
 		glm::mat4 vp = projectionMatrix * viewMatrix;
 
+		// the sun looks down at the boat from its fixed offset
+		lightViewMatrix = glm::lookAt(lightPosition, boatPosition, lightUp);
+		lightVP = lightProjectionMatrix * lightViewMatrix;
+
+		// pass 1
+		glBindFramebuffer(GL_FRAMEBUFFER, depthFBO);
+		glViewport(0, 0, shadowMapSize, shadowMapSize);
+		glClear(GL_DEPTH_BUFFER_BIT);
+		glEnable(GL_POLYGON_OFFSET_FILL);
+		glPolygonOffset(2.0f, 4.0f);
+		jungle.renderDepth(lightVP);
+		boat.renderDepth(lightVP, boatMatrix());
+		glDisable(GL_POLYGON_OFFSET_FILL);
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		glViewport(0, 0, framebufferWidth, framebufferHeight);
+
+		// pass 2
 		sky.render(vp, eye_center);
 		jungle.render(vp);
 		boat.render(vp, boatMatrix());
@@ -1238,6 +1373,10 @@ int main(void)
 	sky.cleanup();
 	jungle.cleanup();
 	boat.cleanup();
+
+	glDeleteFramebuffers(1, &depthFBO);
+	glDeleteTextures(1, &depthTexture);
+	glDeleteProgram(depthProgramID);
 
 	// Close OpenGL window and terminate GLFW
 	glfwTerminate();
