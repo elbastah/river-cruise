@@ -16,7 +16,7 @@ uniform float uvScroll;
 
 // 0 for anything without a skeleton (everything but the bird)
 uniform float skinned;
-uniform mat4 jointMatrices[25];
+uniform mat4 jointMatrices[40];
 
 // Output data, to be interpolated for each fragment
 out vec2 uv;

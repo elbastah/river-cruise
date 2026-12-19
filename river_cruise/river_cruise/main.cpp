@@ -52,6 +52,13 @@ static glm::vec3 lightIntensity(300000.0f, 261000.0f, 216000.0f);	// warm, low j
 // lower these first if fps drops
 static const float treeDrawDistance = 110.0f;
 static const float bushDrawDistance = 80.0f;
+static const float propDrawDistance = 650.0f;	// they dissolve in the haze first
+static const int cactusChance = 4;		// per cent, per 5 m of bank, per side
+static const int rockChance = 4;
+static const int crocOnSandChance = 2;
+
+static const int crocIdleAnim = 0;
+static const int crocSleepAnim = 17;
 
 // Shadow mapping
 static const int shadowMapSize = 4096;
@@ -140,7 +147,7 @@ static const float flockLift = 10.0f;		// how far they climb getting clear of th
 static const float flockAhead = 38.0f;		// how far ahead of the boat those trees are
 static const float flockAway = 60.0f;		// metres the whole flock peels off by at the end
 static const float flockSink = 4.0f;		// and how far it glides down on the way out
-static const float flockEnter = 45.0f;		// and the matching distance they fly in from
+static const float flockEnter = 75.0f;		// and the matching distance they fly in from
 static const float flockSpread = 0.2f;		// radians between one bird and the next
 static const float birdScale = 2.0f;		// the model is 1.2 m across the wings
 static const float flockBank = -0.45f;		// they circle left, so that wing drops
@@ -195,13 +202,13 @@ static const float backdropTile = 80.0f;	// metres of river per repeat of the te
 
 // The dunes are painted on two walls, one behind the other, so the far ridge
 // shows above the near one through its cut-out sky
-static const float duneNearAcross = 30.0f;
-static const float duneNearHeight = 20.0f;
-static const float duneNearTile = 110.0f;
-static const float duneFarAcross = 60.0f;	// past the ground, but hidden behind the near wall
-static const float duneFarHeight = 70.0f;
-static const float duneFarTile = 240.0f;
-static const float bankGroundWidth = 40.0f;	// how far the flat ground reaches back
+static const float duneNearAcross = 45.0f;
+static const float duneNearHeight = 30.0f;
+static const float duneNearTile = 165.0f;
+static const float duneFarAcross = 90.0f;	// past the ground, but hidden behind the near wall
+static const float duneFarHeight = 105.0f;
+static const float duneFarTile = 360.0f;
+static const float bankGroundWidth = 63.0f;	// how far the flat ground reaches back
 
 // Which way a segment turns
 static int segmentBend(int index) {
@@ -532,6 +539,8 @@ struct Model {
 	GLuint shadowMapID;
 	GLuint uvScrollID;
 	GLuint shadowedID;
+	GLuint hazeRangeID;
+	GLuint hazeColourID;
 	GLuint textureSamplerID;
 	GLuint textureID;
 	GLuint programID;
@@ -703,6 +712,21 @@ struct Model {
 
 	void updateAnimation(const tinygltf::Model &model, const tinygltf::Animation &anim,
 		const AnimationObject &animationObject, float time, std::vector<glm::mat4> &nodeTransforms) {
+		std::vector<glm::vec3> translation(model.nodes.size(), glm::vec3(0.0f));
+		std::vector<glm::quat> rotation(model.nodes.size(), glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+		std::vector<glm::vec3> scale(model.nodes.size(), glm::vec3(1.0f));
+		std::vector<bool> driven(model.nodes.size(), false);
+
+		for (size_t n = 0; n < model.nodes.size(); n++) {
+			const tinygltf::Node &node = model.nodes[n];
+			if (node.translation.size() == 3)
+				translation[n] = glm::vec3(node.translation[0], node.translation[1], node.translation[2]);
+			if (node.rotation.size() == 4)
+				rotation[n] = glm::quat((float)node.rotation[3], (float)node.rotation[0],
+					(float)node.rotation[1], (float)node.rotation[2]);
+			if (node.scale.size() == 3)
+				scale[n] = glm::vec3(node.scale[0], node.scale[1], node.scale[2]);
+		}
 		for (size_t c = 0; c < anim.channels.size(); c++) {
 			const tinygltf::AnimationChannel &channel = anim.channels[c];
 			const tinygltf::AnimationSampler &sampler = anim.samplers[channel.sampler];
@@ -713,37 +737,48 @@ struct Model {
 
 			// loop the animation, then find the pair of keys we are between
 			const std::vector<float> &times = animationObject.samplers[channel.sampler].input;
-			float animationTime = fmod(time, times.back());
-			int keyframeIndex = findKeyframeIndex(times, animationTime);
+			int keyframeIndex = 0;
+			int nextIndex = 0;
+			float t = 0.0f;
+
+			if (times.size() > 1) {
+				float animationTime = fmod(time, times.back());
+				keyframeIndex = findKeyframeIndex(times, animationTime);
+				nextIndex = keyframeIndex + 1;
+				t = (animationTime - times[keyframeIndex]) / (times[nextIndex] - times[keyframeIndex]);
+				if (t < 0.0f) t = 0.0f;
+			}
 
 			const unsigned char *outputPtr = &outputBuffer.data[outputBufferView.byteOffset + outputAccessor.byteOffset];
-
-			float t = (animationTime - times[keyframeIndex]) / (times[keyframeIndex + 1] - times[keyframeIndex]);
-			if (t < 0.0f) t = 0.0f;
-
+			driven[channel.target_node] = true;
+			
 			if (channel.target_path == "translation") {
 				glm::vec3 translation0, translation1;
 				memcpy(&translation0, outputPtr + keyframeIndex * 3 * sizeof(float), 3 * sizeof(float));
-				memcpy(&translation1, outputPtr + (keyframeIndex + 1) * 3 * sizeof(float), 3 * sizeof(float));
+				memcpy(&translation1, outputPtr + nextIndex * 3 * sizeof(float), 3 * sizeof(float));
 
-				nodeTransforms[channel.target_node] = glm::translate(nodeTransforms[channel.target_node],
-					translation0 + t * (translation1 - translation0));
+				translation[channel.target_node] = translation0 + t * (translation1 - translation0);
 
 			} else if (channel.target_path == "rotation") {
 				glm::quat rotation0, rotation1;
 				memcpy(&rotation0, outputPtr + keyframeIndex * 4 * sizeof(float), 4 * sizeof(float));
-				memcpy(&rotation1, outputPtr + (keyframeIndex + 1) * 4 * sizeof(float), 4 * sizeof(float));
+				memcpy(&rotation1, outputPtr + nextIndex * 4 * sizeof(float), 4 * sizeof(float));
 
-				nodeTransforms[channel.target_node] *= glm::mat4_cast(glm::slerp(rotation0, rotation1, t));
+				rotation[channel.target_node] = glm::slerp(rotation0, rotation1, t);
 
 			} else if (channel.target_path == "scale") {
 				glm::vec3 scale0, scale1;
 				memcpy(&scale0, outputPtr + keyframeIndex * 3 * sizeof(float), 3 * sizeof(float));
-				memcpy(&scale1, outputPtr + (keyframeIndex + 1) * 3 * sizeof(float), 3 * sizeof(float));
+				memcpy(&scale1, outputPtr + nextIndex * 3 * sizeof(float), 3 * sizeof(float));
 
-				nodeTransforms[channel.target_node] = glm::scale(nodeTransforms[channel.target_node],
-					scale0 + t * (scale1 - scale0));
+				scale[channel.target_node] = scale0 + t * (scale1 - scale0);
 			}
+
+			for (size_t n = 0; n < model.nodes.size(); n++)
+				if (driven[n])
+					nodeTransforms[n] = glm::translate(glm::mat4(1.0f), translation[n])
+						* glm::mat4_cast(rotation[n])
+						* glm::scale(glm::mat4(1.0f), scale[n]);
 		}
 	}
 
@@ -757,12 +792,16 @@ struct Model {
 			skinObject.jointMatrices[i] = skinObject.globalJointTransforms[skin.joints[i]] * skinObject.inverseBindMatrices[i];
 	}
 
-	void update(float time) {
+	void update(float time, int animation = 0) {
 		if (model.skins.empty() || model.animations.empty())
 			return;
+		if (animation < 0 || animation >= (int)model.animations.size())
+			animation = 0;
 
 		std::vector<glm::mat4> nodeTransforms(model.nodes.size(), glm::mat4(1.0f));
-		updateAnimation(model, model.animations[0], animationObjects[0], time, nodeTransforms);
+		computeLocalNodeTransform(model, model.skins[0].joints[0], nodeTransforms);
+
+		updateAnimation(model, model.animations[animation], animationObjects[animation], time, nodeTransforms);
 		updateSkinning(nodeTransforms);
 	}
 
@@ -793,6 +832,8 @@ struct Model {
 		lightIntensityID = glGetUniformLocation(programID, "lightIntensity");
 		uvScrollID = glGetUniformLocation(programID, "uvScroll");
 		shadowedID = glGetUniformLocation(programID, "shadowed");
+		hazeRangeID = glGetUniformLocation(programID, "hazeRange");
+		hazeColourID = glGetUniformLocation(programID, "hazeColour");
 		lightMatrixID = glGetUniformLocation(programID, "lightVP");
 		shadowMapID = glGetUniformLocation(programID, "shadowMap");
 		skinnedID = glGetUniformLocation(programID, "skinned");
@@ -1036,6 +1077,8 @@ struct Model {
 		// Only the water slides its texture
 		glUniform1f(uvScrollID, 0.0f);
 		glUniform1f(shadowedID, 1.0f);
+		glUniform2fv(hazeRangeID, 1, &hazeRange[0]);
+		glUniform3fv(hazeColourID, 1, &hazeColour[0]);
 
 		glUniform1f(skinnedID, skinObjects.empty() ? 0.0f : 1.0f);
 		if (!skinObjects.empty())
@@ -1651,6 +1694,12 @@ struct Jungle {
 struct Desert
 {
 	Landscape land;
+	Model cactus;
+	Model rock;
+	Model croc;
+	std::vector<Placement> cacti;
+	std::vector<Placement> rocks;
+	std::vector<Placement> crocs;
 
 	// distance haze to hide cut off far plane
 	void applyAir() {
@@ -1668,10 +1717,99 @@ struct Desert
 			duneNearAcross, duneNearHeight, duneNearTile);
 
 		land.initialize("../river_cruise/texture/sand_floor.png");
+		cactus.initialize("../river_cruise/model/cactus/cactus.gltf");
+		rock.initialize("../river_cruise/model/boulder/boulder.gltf");
+		croc.initialize("../river_cruise/model/crocodile/crocodile.gltf");
+		build();
 	}
 
 	void rebuild() {
 		land.rebuild();
+		build();
+	}
+
+	// Cacti stand back from the wet sand, on the flat in front of the near dunes
+	void build() {
+		cacti.clear();
+		rocks.clear();
+		crocs.clear();
+
+		// preserve segments for backtracking along the river
+		for (int s = 0; s < segmentCount; s++) {
+			srand(20261219 + (riverSegment + s) * 6311);
+
+			for (int i = s * segmentSteps; i < (s + 1) * segmentSteps; i++) {
+				for (int side = -1; side <= 1; side += 2) {
+					if (rand() % 100 >= cactusChance)
+						continue;
+
+					Placement p;
+					p.type = 0;
+					p.rotation = (rand() % 360) * 3.14159265f / 180.0f;
+					p.scale = 0.5f + (rand() % 100) / 100.0f * 2.1f;
+
+					// a cactus stands nearly straight, but not perfectly
+					float tip = (rand() % 360) * 3.14159265f / 180.0f;
+					p.lean = (rand() % 100) / 100.0f * 0.12f;
+					p.leanAxis = glm::vec3(cosf(tip), 0.0f, sinf(tip));
+
+					float f = (rand() % 100) / 100.0f;
+					float across = riverHalfWidth + 4.0f
+						+ (rand() % 100) / 100.0f * (duneNearAcross - riverHalfWidth - 8.0f);
+
+					glm::vec3 c = riverCentre[i] * (1.0f - f) + riverCentre[i + 1] * f;
+					p.position = c + riverRight[i] * (side * across);
+					// bed it into the sand, deeper when it leans
+					p.position.y = groundHeight(across) - 0.05f - 0.21f * p.scale * sinf(p.lean);
+
+					cacti.push_back(p);
+				}
+			}
+		}
+
+		// Rocks on the sand, some with a crocodile lounging on top, and a few at water's edge
+		for (int s = 0; s < segmentCount; s++) {
+			srand(20261220 + (riverSegment + s) * 5171);
+
+			for (int i = s * segmentSteps; i < (s + 1) * segmentSteps; i++) {
+				for (int side = -1; side <= 1; side += 2) {
+					float f = (rand() % 100) / 100.0f;
+					glm::vec3 c = riverCentre[i] * (1.0f - f) + riverCentre[i + 1] * f;
+
+					if (rand() % 100 < rockChance) {
+						Placement p;
+						p.type = 0;
+						p.rotation = (rand() % 360) * 3.14159265f / 180.0f;
+						p.scale = 0.20f + (rand() % 100) / 100.0f * 0.74f;
+						p.lean = 0.0f;
+						p.leanAxis = glm::vec3(0.0f, 1.0f, 0.0f);
+
+						float across = 6.0f + (rand() % 100) / 100.0f * 24.0f;
+						p.position = c + riverRight[i] * (side * across);
+						p.position.y = groundHeight(across) + p.scale * 0.683f;
+						rocks.push_back(p);
+
+					} else if (rand() % 100 < crocOnSandChance) {
+						Placement p;
+						// about half of them are asleep
+						p.type = (rand() % 100 < 50) ? crocIdleAnim : crocSleepAnim;
+						// crocodile faces water
+						glm::vec3 water = riverRight[i] * (float)-side;
+						p.rotation = atan2f(water.x, water.z)
+							+ (rand() % 120 - 60) * 3.14159265f / 180.0f;
+						p.scale = 0.80f + (rand() % 100) / 100.0f * 0.30f;
+						p.lean = 0.0f;
+						p.leanAxis = glm::vec3(0.0f, 1.0f, 0.0f);
+
+						// basking right at the water's edge
+						float across = riverHalfWidth + 1.0f + (rand() % 100) / 100.0f * 5.0f;
+						p.position = c + riverRight[i] * (side * across);
+						p.position.y = groundHeight(across);
+						crocs.push_back(p);
+					}
+				}
+			}
+		}
 	}
 
 	void flow(float deltaTime) {
@@ -1680,11 +1818,43 @@ struct Desert
 
 	void render(glm::mat4 cameraMatrix) {
 		land.renderGround(cameraMatrix);
+		renderProps(rock, rocks, cameraMatrix, propDrawDistance, false);
+		renderProps(croc, crocs, cameraMatrix, propDrawDistance, false);
+		renderProps(cactus, cacti, cameraMatrix, propDrawDistance, false);
 		land.renderBackdrop(cameraMatrix);
+	}
+
+	// Pass 1
+	void renderDepth(glm::mat4 lightMatrix) {
+		renderProps(cactus, cacti, lightMatrix, shadowExtent, true);
+		renderProps(rock, rocks, lightMatrix, shadowExtent, true);
+		renderProps(croc, crocs, lightMatrix, shadowExtent, true);
+	}
+
+	void renderProps(Model &model, std::vector<Placement> &items,
+		glm::mat4 matrix, float reach, bool depth) {
+		float time = (float)glfwGetTime();
+
+		for (size_t k = 0; k < items.size(); k++) {
+			Placement &p = items[k];
+			if (glm::distance(p.position, boatPosition) > reach)
+				continue;
+
+			// An animated prop runs on a clock taken from where it stands, so a
+			// row of them is never in step. Does nothing to an unskinned model.
+			model.update(time + fmodf(fabsf(p.position.x), 5.0f), p.type);
+			if (depth)
+				model.renderDepth(matrix, placementMatrix(p));
+			else
+				model.render(matrix, placementMatrix(p));
+		}
 	}
 
 	void cleanup() {
 		land.cleanup();
+		cactus.cleanup();
+		rock.cleanup();
+		croc.cleanup();
 	}
 };
 
@@ -2317,7 +2487,7 @@ int main(void)
 
 		// the camera sits in the boat, looking ahead
 		glm::vec3 forward = boatForward();
-		eye_center = boatPosition + glm::vec3(0.0f, 1.1f, 0.0f) - forward * 1.0f;
+		eye_center = boatPosition + glm::vec3(0.0f, 1.5f, 0.0f) - forward * 1.0f;
 
 		float lookHeading = boatHeading + lookYaw;
 		glm::vec3 look(sinf(lookHeading) * cosf(lookPitch),
@@ -2337,6 +2507,7 @@ int main(void)
 		glEnable(GL_POLYGON_OFFSET_FILL);
 		glPolygonOffset(2.0f, 4.0f);
 		// jungle.renderDepth(lightVP);
+		desert.renderDepth(lightVP);
 		boat.renderDepth(lightVP, boatMatrix());
 		oarLeft.renderDepth(lightVP, oarMatrix(oarPivotLeft, 1.0f));
 		oarRight.renderDepth(lightVP, oarMatrix(oarPivotRight, -1.0f));

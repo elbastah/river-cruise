@@ -9,7 +9,7 @@ uniform mat4 depthMatrix;
 
 // 0 for anything without a skeleton
 uniform float skinned;
-uniform mat4 jointMatrices[25];
+uniform mat4 jointMatrices[40];
 
 out vec2 uv;
 
