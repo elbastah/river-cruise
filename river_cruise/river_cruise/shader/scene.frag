@@ -12,6 +12,8 @@ uniform vec3 lightIntensity;
 uniform mat4 lightVP;
 uniform sampler2D shadowMap;
 uniform float shadowed;
+uniform vec2 hazeRange;
+uniform vec3 hazeColour;
 
 const float pi = 3.14159265359;
 const float exposure = 500;
@@ -64,4 +66,10 @@ void main()
 	finalColor = finalColor*exposure;
 	finalColor = finalColor / (1.0 + finalColor);
 	finalColor = pow(finalColor, vec3(1.0 / 2.2));
+
+	// the air thickens with distance, so the far dunes fade instead of being cut off
+	if (hazeRange.y > hazeRange.x) {
+		float depth = 1.0 / gl_FragCoord.w;
+		finalColor = mix(finalColor, hazeColour, smoothstep(hazeRange.x, hazeRange.y, depth));
+	}
 }

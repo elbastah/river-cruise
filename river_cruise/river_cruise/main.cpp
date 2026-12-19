@@ -40,6 +40,10 @@ static float FoV = 45.0f;
 static float zNear = 0.1f;
 static float zFar = 300.0f;
 
+// Distance haze
+static glm::vec2 hazeRange(300.0f, 600.0f);
+static glm::vec3 hazeColour(0.706f, 0.725f, 0.749f);
+
 // Lighting "sun", extremely high up to fix shadow dancing
 static glm::vec3 lightOffset(600.0f, 2000.0f, 600.0f);
 static glm::vec3 lightPosition = lightOffset;
@@ -134,19 +138,21 @@ static const float flockRadius = 8.0f;		// the circle is centred over the river
 static const float flockCanopy = 6.0f;		// how deep in the trees they start
 static const float flockLift = 10.0f;		// how far they climb getting clear of them
 static const float flockAhead = 38.0f;		// how far ahead of the boat those trees are
-static const float flockAway = 3.0f;		// how far out they break at the end
+static const float flockAway = 60.0f;		// metres the whole flock peels off by at the end
+static const float flockSink = 4.0f;		// and how far it glides down on the way out
+static const float flockEnter = 45.0f;		// and the matching distance they fly in from
 static const float flockSpread = 0.2f;		// radians between one bird and the next
 static const float birdScale = 2.0f;		// the model is 1.2 m across the wings
 static const float flockBank = -0.45f;		// they circle left, so that wing drops
 static const float flockFlapOffset = 0.23f;	// so they do not all flap together
 static Event flockEvent = { -1.0f, 0.0f };
 static float flockSide = 1.0f;			// which bank they came up from
-static glm::vec3 flockCentre(0.0f, 0.0f, 0.0f);
+static float flockAlong = 0.0f;			// where along the river they circle
 
 // more birds crossing overhead
 static const int flyoverMax = 3;
 static const float flyoverDuration = 26.0f;
-static const float flyoverSpeed = 10.0f;
+static const float flyoverSpeed = 20.0f;
 static const float flyoverLow = 45.0f;
 static const float flyoverHigh = 70.0f;
 static const float flyoverGapMin = 12.0f;
@@ -186,6 +192,15 @@ static const float bankHeight = 0.6f;		// how far the ground sits above the wate
 static const float backdropAcross = 24.0f;	// how far out the painted forest stands
 static const float backdropHeight = 13.0f;	// how tall it is, kept in proportion to the distance
 static const float backdropTile = 80.0f;	// metres of river per repeat of the texture
+
+// The dunes are painted on two walls, one behind the other, so the far ridge
+// shows above the near one through its cut-out sky
+static const float duneNearAcross = 30.0f;
+static const float duneNearHeight = 20.0f;
+static const float duneNearTile = 110.0f;
+static const float duneFarAcross = 60.0f;	// past the ground, but hidden behind the near wall
+static const float duneFarHeight = 70.0f;
+static const float duneFarTile = 240.0f;
 static const float bankGroundWidth = 40.0f;	// how far the flat ground reaches back
 
 // Which way a segment turns
@@ -223,6 +238,14 @@ static void buildCentreLine() {
 
 	for (int s = 0; s < segmentCount; s++)
 		appendSegment(s);
+}
+
+static void placeBoatOnRiver() {
+	int i = segmentsBehind * segmentSteps;
+	glm::vec3 forward = glm::normalize(riverCentre[i + 1] - riverCentre[i]);
+
+	boatPosition = riverCentre[i];
+	boatHeading = atan2f(forward.x, -forward.z);
 }
 
 // Where a point sits on the river: x is how far along it, y is how far across
@@ -1075,6 +1098,8 @@ struct Strip {
 	GLuint lightIntensityID;
 	GLuint uvScrollID;
 	GLuint shadowedID;
+	GLuint hazeRangeID;
+	GLuint hazeColourID;
 	GLuint textureSamplerID;
 	GLuint programID;
 	GLuint lightMatrixID;
@@ -1223,6 +1248,8 @@ struct Strip {
 		lightIntensityID = glGetUniformLocation(programID, "lightIntensity");
 		uvScrollID = glGetUniformLocation(programID, "uvScroll");
 		shadowedID = glGetUniformLocation(programID, "shadowed");
+		hazeRangeID = glGetUniformLocation(programID, "hazeRange");
+		hazeColourID = glGetUniformLocation(programID, "hazeColour");
 		lightMatrixID = glGetUniformLocation(programID, "lightVP");
 		shadowMapID = glGetUniformLocation(programID, "shadowMap");
 		textureID = LoadTextureTileBox(texturePath);
@@ -1255,6 +1282,8 @@ struct Strip {
 		glUniform3fv(lightIntensityID, 1, &lightIntensity[0]);
 		glUniform1f(uvScrollID, uvScroll);
 		glUniform1f(shadowedID, shadowed);
+		glUniform2fv(hazeRangeID, 1, &hazeRange[0]);
+		glUniform3fv(hazeColourID, 1, &hazeColour[0]);
 
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, textureID);
@@ -1298,14 +1327,33 @@ struct Landscape {
 	// The ribbon of the river and its banks + variable ground and background
 	Strip water;
 	Strip bank;
-	Strip backdrop;
 
-	void initialize(const char *groundTexture, const char *backdropTexture) {
+	struct Backdrop {
+		Strip strip;
+		const char *texture;
+		float across;
+		float height;
+		float tile;
+	};
+	static const int maxBackdrops = 2;
+	Backdrop wall[maxBackdrops];
+	int walls = 0;		// furthest first
+
+	void addBackdrop(const char *texture, float across, float height, float tile) {
+		wall[walls].texture = texture;
+		wall[walls].across = across;
+		wall[walls].height = height;
+		wall[walls].tile = tile;
+		walls++;
+	}
+
+	void initialize(const char *groundTexture) {
 		buildLanes();
 
 		water.upload("../river_cruise/texture/water.png");
 		bank.upload(groundTexture);
-		backdrop.upload(backdropTexture);
+		for (int i = 0; i < walls; i++)
+			wall[i].strip.upload(wall[i].texture);
 	}
 
 	void buildLanes() {
@@ -1324,18 +1372,21 @@ struct Landscape {
 		bank.addLane(edge, 0.0f, top, bankHeight);
 		bank.addLane(top, bankHeight, out, bankHeight);
 
-		backdrop.begin(backdropTile);
-		// don't put shadows on a painted backdrop
-		backdrop.shadowed = 0.0f;
-		backdrop.addWall(-1.0f, backdropAcross, bankHeight, backdropHeight);
-		backdrop.addWall(1.0f, backdropAcross, bankHeight, backdropHeight);
+		for (int i = 0; i < walls; i++) {
+			wall[i].strip.begin(wall[i].tile);
+			// don't put shadows on a painted backdrop
+			wall[i].strip.shadowed = 0.0f;
+			wall[i].strip.addWall(-1.0f, wall[i].across, bankHeight, wall[i].height);
+			wall[i].strip.addWall(1.0f, wall[i].across, bankHeight, wall[i].height);
+		}
 	}
 
 	void rebuild() {
 		buildLanes();
 		water.uploadGeometry();
 		bank.uploadGeometry();
-		backdrop.uploadGeometry();
+		for (int i = 0; i < walls; i++)
+			wall[i].strip.uploadGeometry();
 	}
 
 	// the current carries the water downstream
@@ -1349,13 +1400,15 @@ struct Landscape {
 	}
 
 	void renderBackdrop(glm::mat4 cameraMatrix) {
-		backdrop.render(cameraMatrix);
+		for (int i = 0; i < walls; i++)
+			wall[i].strip.render(cameraMatrix);
 	}
 
 	void cleanup() {
 		water.cleanup();
 		bank.cleanup();
-		backdrop.cleanup();
+		for (int i = 0; i < walls; i++)
+			wall[i].strip.cleanup();
 	}
 };
 
@@ -1375,6 +1428,12 @@ struct Jungle {
 
 	std::vector<Placement> trees;
 	std::vector<Placement> bushes;
+
+	// the canopy hides the far plane by itself, so no need for distance haze
+	void applyAir() {
+		zFar = 300.0f;
+		hazeRange = glm::vec2(zFar, zFar * 2.0f);
+	}
 
 	void initialize() {
 		static const char *treeSolidFile[treeTypes] = {
@@ -1397,8 +1456,9 @@ struct Jungle {
 			"../river_cruise/model/forest_kit/tree_tan_1_leaves.gltf"
 		};
 
-		land.initialize("../river_cruise/texture/jungle_floor.png",
-			"../river_cruise/texture/jungle_backdrop.png");
+		land.addBackdrop("../river_cruise/texture/jungle_backdrop.png",
+			backdropAcross, backdropHeight, backdropTile);
+		land.initialize("../river_cruise/texture/jungle_floor.png");
 
 		for (int t = 0; t < treeTypes; t++) {
 			hasTrunk[t] = treeSolidFile[t] != NULL;
@@ -1584,6 +1644,47 @@ struct Jungle {
 		}
 		for (int t = 0; t < bushTypes; t++)
 			bush[t].cleanup();
+	}
+};
+
+// desert scene
+struct Desert
+{
+	Landscape land;
+
+	// distance haze to hide cut off far plane
+	void applyAir() {
+		zFar = 700.0f;
+		hazeRange = glm::vec2(300.0f, 650.0f);
+		hazeColour = glm::vec3(0.706f, 0.725f, 0.749f);
+	}
+
+	void initialize()
+	{
+		// furthest first, so the nearer dunes are painted over them
+		land.addBackdrop("../river_cruise/texture/dunes_far.png",
+			duneFarAcross, duneFarHeight, duneFarTile);
+		land.addBackdrop("../river_cruise/texture/dunes_near.png",
+			duneNearAcross, duneNearHeight, duneNearTile);
+
+		land.initialize("../river_cruise/texture/sand_floor.png");
+	}
+
+	void rebuild() {
+		land.rebuild();
+	}
+
+	void flow(float deltaTime) {
+		land.flow(deltaTime);
+	}
+
+	void render(glm::mat4 cameraMatrix) {
+		land.renderGround(cameraMatrix);
+		land.renderBackdrop(cameraMatrix);
+	}
+
+	void cleanup() {
+		land.cleanup();
 	}
 };
 
@@ -1940,13 +2041,16 @@ static float finFade() {
 static glm::vec3 birdPosition(int i, float t) {
 	float u = t / flockDuration;
 	float eased = u * u * (3.0f - 2.0f * u);	// so they do not burst out at full speed
+	float peel = powf(u, 3.0f);		// they hold the circle, then all leave together
 
-	// up out of the trees, round over the river, then outwards to the far bank
+	// up out of the trees, round over the river, then away over the far bank
 	float angle = flockSide * 1.5707963f + flockTurns * 2.0f * 3.14159265f * eased - i * flockSpread;
-	float radius = flockRadius * (1.0f + flockAway * powf(u, 6.0f));
-	float height = flockCanopy + flockLift * (1.0f - powf(1.0f - u, 4.0f)) + i * 0.5f;
 
-	return flockCentre + glm::vec3(radius * sinf(angle), height, radius * cosf(angle));
+	glm::vec3 p = riverPoint(flockAlong - flockRadius * cosf(angle),flockRadius * sinf(angle)
+		+ flockSide * (flockEnter * powf(1.0f - u, 3.0f) - flockAway * peel));
+	p.y = flockCanopy + flockLift * (1.0f - powf(1.0f - u, 4.0f))
+		+ i * 0.5f - flockSink * peel;
+	return p;
 }
 
 // beak points along +z
@@ -1962,10 +2066,11 @@ static glm::mat4 birdMatrix(int i) {
 
 // start in the trees ahead of the boat
 static void startFlock() {
-	// the circle is centred over the river; they come up from whichever bank has room
-	flockSide = boatPosition.x > 0.0f ? -1.0f : 1.0f;
-	flockCentre = boatPosition + boatForward() * flockAhead;
-	flockCentre.y = 0.0f;
+	glm::vec2 here = riverPlace(boatPosition);
+
+	// the circle is centred on the river. emerge from whichever bank has room
+	flockSide = here.y > 0.0f ? -1.0f : 1.0f;
+	flockAlong = here.x + flockAhead;
 	flockEvent.start();
 }
 
@@ -1979,14 +2084,18 @@ static void startFlyover() {
 
 	float height = randomBetween(flyoverLow, flyoverHigh);
 	float ahead = (height - 1.1f) / tanf(flyoverElevation);
-	float angle = boatHeading + 1.5707963f + randomBetween(-0.9f, 0.9f)
-		+ (rand() % 2) * 3.14159265f;
-	glm::vec3 along(sinf(angle), 0.0f, cosf(angle));
+
+	glm::vec3 forward = boatForward();
+	glm::vec3 right(-forward.z, 0.0f, forward.x);
+	float turn = randomBetween(-0.9f, 0.9f);
+	glm::vec3 along = right * cosf(turn) + forward * sinf(turn);
+	if (rand() % 2)
+		along = -along;
 	glm::vec3 across(-along.z, 0.0f, along.x);
 
 	flyoverStep = along * flyoverSpeed;
 	flyoverOffset = across * flyoverGap - along * (flyoverGap * 0.7f);
-	flyoverStart = boatPosition + boatForward() * ahead
+	flyoverStart = boatPosition + forward * ahead
 		- along * (flyoverSpeed * flyoverDuration * 0.5f)
 		+ glm::vec3(0.0f, height, 0.0f);
 	flyoverEvent.start();
@@ -2143,13 +2252,17 @@ int main(void)
 	glEnable(GL_CULL_FACE);
 
 	buildCentreLine();
+	placeBoatOnRiver();
 	initializeShadowMap();
 
 	Skybox sky;
 	sky.initialize();
 
-	Jungle jungle;
-	jungle.initialize();
+	// Jungle jungle;
+	// jungle.initialize();
+
+	Desert desert;
+	desert.initialize();
 
 	Model boat;
 	boat.initialize("../river_cruise/model/boat/boat.gltf");
@@ -2165,7 +2278,6 @@ int main(void)
 	flock.initialize();
 	// Camera setup
 	glm::mat4 viewMatrix, projectionMatrix;
-	projectionMatrix = glm::perspective(glm::radians(FoV), (float)windowWidth / windowHeight, zNear, zFar);
 	// sun's camera
 	glm::mat4 lightViewMatrix, lightProjectionMatrix;
 	lightProjectionMatrix = glm::ortho(-shadowExtent, shadowExtent, -shadowExtent, shadowExtent, depthNear, depthFar);
@@ -2187,11 +2299,18 @@ int main(void)
 
 		moveBoat(deltaTime);
 		if (rollRiver())
-			jungle.rebuild();
+			desert.rebuild();
+			// jungle.rebuild();
 		finEvent.advance(deltaTime, finDuration);
 		flockEvent.advance(deltaTime, flockDuration);
 		moveFlyover(deltaTime);
-		jungle.flow(deltaTime);
+		// jungle.flow(deltaTime);
+		desert.flow(deltaTime);
+
+		// how far this setting lets you see, and where its distance fades out
+		desert.applyAir();
+		projectionMatrix = glm::perspective(glm::radians(FoV),
+			(float)windowWidth / windowHeight, zNear, zFar);
 
 		// the sun stays above the boat, so the river is lit the same wherever we are
 		lightPosition = boatPosition + lightOffset;
@@ -2217,7 +2336,7 @@ int main(void)
 		glClear(GL_DEPTH_BUFFER_BIT);
 		glEnable(GL_POLYGON_OFFSET_FILL);
 		glPolygonOffset(2.0f, 4.0f);
-		jungle.renderDepth(lightVP);
+		// jungle.renderDepth(lightVP);
 		boat.renderDepth(lightVP, boatMatrix());
 		oarLeft.renderDepth(lightVP, oarMatrix(oarPivotLeft, 1.0f));
 		oarRight.renderDepth(lightVP, oarMatrix(oarPivotRight, -1.0f));
@@ -2231,7 +2350,8 @@ int main(void)
 
 		// pass 2
 		sky.render(vp, eye_center);
-		jungle.render(vp);
+		desert.render(vp);
+		// jungle.render(vp);
 		boat.render(vp, boatMatrix());
 		oarLeft.render(vp, oarMatrix(oarPivotLeft, 1.0f));
 		oarRight.render(vp, oarMatrix(oarPivotRight, -1.0f));
@@ -2263,7 +2383,8 @@ int main(void)
 
 	// Clean up
 	sky.cleanup();
-	jungle.cleanup();
+	desert.cleanup();
+	// jungle.cleanup();
 	boat.cleanup();
 	oarLeft.cleanup();
 	oarRight.cleanup();
@@ -2336,8 +2457,7 @@ static void key_callback(GLFWwindow *window, int key, int scancode, int action, 
 
 	if (key == GLFW_KEY_R && action == GLFW_PRESS)
 	{
-		boatPosition = glm::vec3(0.0f, 0.0f, 0.0f);
-		boatHeading = 0.0f;
+		placeBoatOnRiver();
 		boatSpeed = 0.0f;
 		boatTurnRate = 0.0f;
 	}
