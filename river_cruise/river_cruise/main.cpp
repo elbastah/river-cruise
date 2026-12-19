@@ -45,13 +45,16 @@ static glm::vec3 lightOffset(600.0f, 2000.0f, 600.0f);
 static glm::vec3 lightPosition = lightOffset;
 static glm::vec3 lightIntensity(300000.0f, 261000.0f, 216000.0f);	// warm, low jungle sun
 
+// lower these first if fps drops
+static const float treeDrawDistance = 110.0f;
+static const float bushDrawDistance = 80.0f;
+
 // Shadow mapping
 static const int shadowMapSize = 4096;
 static int framebufferWidth = 0;
 static int framebufferHeight = 0;
-static const float shadowRadius = 60.0f;
 static const glm::vec3 lightUp(0.0f, 0.0f, 1.0f);
-static const float shadowExtent = shadowRadius * 1.2f;
+static const float shadowExtent = treeDrawDistance * 1.2f;
 static const float depthNear = 2080.0f;
 static const float depthFar = 2280.0f;
 static glm::mat4 lightVP;
@@ -146,12 +149,12 @@ static const float flyoverDuration = 26.0f;
 static const float flyoverSpeed = 10.0f;
 static const float flyoverLow = 45.0f;
 static const float flyoverHigh = 70.0f;
-static const float flyoverGapMin = 25.0f;
-static const float flyoverGapMax = 55.0f;
+static const float flyoverGapMin = 12.0f;
+static const float flyoverGapMax = 28.0f;
 static const float flyoverElevation = 0.30f;
 static const float flyoverGap = 4.0f;		// metres between one bird and the next
 static int flyoverCount = 0;			// 0 when the sky is empty
-static Event flyoverEvent = { -1.0f, 12.0f };	// the first one crosses after 12 s
+static Event flyoverEvent = { -1.0f, 8.0f };	// the first one crosses after 8 s
 static glm::vec3 flyoverStart(0.0f, 0.0f, 0.0f);
 static glm::vec3 flyoverStep(0.0f, 0.0f, 0.0f);
 static glm::vec3 flyoverOffset(0.0f, 0.0f, 0.0f);
@@ -160,10 +163,19 @@ static glm::vec3 flyoverOffset(0.0f, 0.0f, 0.0f);
 static const float riverHalfWidth = 4.0f;
 static const float flowSpeed = 0.06f;
 
-// river centre line, sampled every riverStepLength metres (temporarily straight)
-static const int riverSteps = 300;
+// The river is generated one segment at a time, boat can never reach the end
+static const int segmentSteps = 30;		// 150 m of river per segment
+static const int segmentsBehind = 3;		// kept built behind the boat
+static const int segmentsAhead = 7;		// and in front of it
+static const int segmentCount = segmentsBehind + segmentsAhead;
+static const int riverSteps = segmentCount * segmentSteps;
 static const float riverStepLength = 5.0f;
-static const float riverStartZ = 200.0f;
+static const float bendRadius = 220.0f;		// how tight a bend is
+
+static float riverOffset = 0.0f;		// metres of river already rolled past
+static int riverSegment = 0;			// index of the oldest segment still built
+static glm::vec3 riverEnd(0.0f, 0.0f, 0.0f);	// the far end, as it is grown
+static float riverEndHeading = 0.0f;
 static const float textureTileLength = 8.0f;	// metres of river per texture tile
 static std::vector<glm::vec3> riverCentre;		// a point on the centre line
 static std::vector<glm::vec3> riverRight;		// across the river, to the right
@@ -176,11 +188,41 @@ static const float backdropHeight = 13.0f;	// how tall it is, kept in proportion
 static const float backdropTile = 80.0f;	// metres of river per repeat of the texture
 static const float bankGroundWidth = 40.0f;	// how far the flat ground reaches back
 
-static void buildCentreLine() {
-	for (int i = 0; i <= riverSteps; i++) {
-		riverCentre.push_back(glm::vec3(0.0f, 0.0f, riverStartZ - i * riverStepLength));
-		riverRight.push_back(glm::vec3(1.0f, 0.0f, 0.0f));
+// Which way a segment turns
+static int segmentBend(int index) {
+	if (index < 2)
+		return 0;			// start on a straight
+
+	int h = (index * 1103515245 + 12345) >> 16 & 0x7fff;
+	if (h % 10 < 3)
+		return 0;
+	return (index % 2 == 0) ? 1 : -1;	// bends alternate
+}
+
+// Grow one segment onto the far end of the centre line
+static void appendSegment(int index) {
+	float curve = segmentBend(index) * (riverStepLength / bendRadius);
+
+	for (int i = 0; i < segmentSteps; i++) {
+		riverEndHeading += curve;
+		glm::vec3 forward(sinf(riverEndHeading), 0.0f, -cosf(riverEndHeading));
+		riverEnd += forward * riverStepLength;
+
+		riverCentre.push_back(riverEnd);
+		riverRight.push_back(glm::vec3(-forward.z, 0.0f, forward.x));
 	}
+}
+
+static void buildCentreLine() {
+	// the line starts behind the boat, which sits at the origin
+	riverEnd = glm::vec3(0.0f, 0.0f, segmentsBehind * segmentSteps * riverStepLength);
+	riverEndHeading = 0.0f;
+
+	riverCentre.push_back(riverEnd);
+	riverRight.push_back(glm::vec3(1.0f, 0.0f, 0.0f));
+
+	for (int s = 0; s < segmentCount; s++)
+		appendSegment(s);
 }
 
 // Where a point sits on the river: x is how far along it, y is how far across
@@ -195,13 +237,14 @@ static glm::vec2 riverPlace(glm::vec3 p) {
 			best = i;
 		}
 	}
-	return glm::vec2(best * riverStepLength, glm::dot(p - riverCentre[best], riverRight[best]));
+	return glm::vec2(riverOffset + best * riverStepLength,
+	glm::dot(p - riverCentre[best], riverRight[best]));
 }
 
 // and the way back, so a thing can be steered by the river
 static glm::vec3 riverPoint(float along, float across)
 {
-	float f = along / riverStepLength;
+	float f = (along - riverOffset) / riverStepLength;
 	int i = (int)f;
 	if (i < 0)
 		i = 0;
@@ -210,6 +253,20 @@ static glm::vec3 riverPoint(float along, float across)
 	float t = f - i;
 
 	return riverCentre[i] * (1.0f - t) + riverCentre[i + 1] * t + riverRight[i] * across;
+}
+
+// Once the boat has moved on, drop the segment behind it and grow a new one at the far end
+static bool rollRiver() {
+	if (riverPlace(boatPosition).x - riverOffset < segmentsBehind * segmentSteps * riverStepLength)
+		return false;
+
+	riverCentre.erase(riverCentre.begin(), riverCentre.begin() + segmentSteps);
+	riverRight.erase(riverRight.begin(), riverRight.begin() + segmentSteps);
+
+	riverOffset += segmentSteps * riverStepLength;
+	riverSegment++;
+	appendSegment(riverSegment + segmentCount - 1);
+	return true;
 }
 
 // placement of models on the river bank - where, turned and sized at random
@@ -232,9 +289,6 @@ static float groundHeight(float across) {
 	return bankHeight * (a - riverHalfWidth) / bankSlopeWidth;
 }
 
-// How far away each is still worth drawing. Lower these first if the frame rate drops.
-static const float treeDrawDistance = 110.0f;
-static const float bushDrawDistance = 80.0f;
 
 static GLuint LoadTextureTileBox(const char *texture_file_path)
 {
@@ -1027,12 +1081,16 @@ struct Strip {
 	GLuint shadowMapID;
 
 	float tileLength;	// metres of river per repeat of the texture
-	float uvScroll;		// how far the texture has slid, only for the water
+	float uvScroll = 0.0f;	// how far the texture has slid, only for the water
 	float shadowed;		// 0 for the backdrop, which takes no shadows
 
 	void begin(float tile) {
+		vertex_buffer_data.clear();
+		uv_buffer_data.clear();
+		normal_buffer_data.clear();
+		index_buffer_data.clear();
+
 		tileLength = tile;
-		uvScroll = 0.0f;
 		shadowed = 1.0f;
 	}
 
@@ -1045,7 +1103,7 @@ struct Strip {
 		for (int i = 0; i <= riverSteps; i++) {
 			glm::vec3 c = riverCentre[i];
 			glm::vec3 r = riverRight[i];
-			float v = (i * riverStepLength) / tileLength;
+			float v = (riverOffset + i * riverStepLength) / tileLength;
 
 			// Across the lane the surface runs (dx, dh), so its normal is (-dh, dx)
 			glm::vec3 n = glm::normalize(r * -dh + glm::vec3(0.0f, dx, 0.0f));
@@ -1078,7 +1136,7 @@ struct Strip {
 		for (int i = 0; i <= riverSteps; i++) {
 			glm::vec3 c = riverCentre[i];
 			glm::vec3 r = riverRight[i];
-			float u = (i * riverStepLength) / tileLength;
+			float u = (riverOffset + i * riverStepLength) / tileLength;
 
 			glm::vec3 foot = c + r * (side * across) + glm::vec3(0.0f, footHeight, 0.0f);
 
@@ -1128,25 +1186,29 @@ struct Strip {
 		}
 	}
 
-	void upload(const char *texturePath) {
-		glGenVertexArrays(1, &vertexArrayID);
+	void uploadGeometry() {
 		glBindVertexArray(vertexArrayID);
 
-		glGenBuffers(1, &vertexBufferID);
 		glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
 		glBufferData(GL_ARRAY_BUFFER, vertex_buffer_data.size() * sizeof(GLfloat), vertex_buffer_data.data(), GL_STATIC_DRAW);
 
-		glGenBuffers(1, &uvBufferID);
 		glBindBuffer(GL_ARRAY_BUFFER, uvBufferID);
 		glBufferData(GL_ARRAY_BUFFER, uv_buffer_data.size() * sizeof(GLfloat), uv_buffer_data.data(), GL_STATIC_DRAW);
 
-		glGenBuffers(1, &normalBufferID);
 		glBindBuffer(GL_ARRAY_BUFFER, normalBufferID);
 		glBufferData(GL_ARRAY_BUFFER, normal_buffer_data.size() * sizeof(GLfloat), normal_buffer_data.data(), GL_STATIC_DRAW);
 
-		glGenBuffers(1, &indexBufferID);
 		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
 		glBufferData(GL_ELEMENT_ARRAY_BUFFER, index_buffer_data.size() * sizeof(GLuint), index_buffer_data.data(), GL_STATIC_DRAW);
+	}
+
+	void upload(const char *texturePath) {
+		glGenVertexArrays(1, &vertexArrayID);
+		glGenBuffers(1, &vertexBufferID);
+		glGenBuffers(1, &uvBufferID);
+		glGenBuffers(1, &normalBufferID);
+		glGenBuffers(1, &indexBufferID);
+		uploadGeometry();
 
 		programID = LoadShadersFromFile("../river_cruise/shader/scene.vert", "../river_cruise/shader/scene.frag");
 		if (programID == 0)
@@ -1239,9 +1301,16 @@ struct Landscape {
 	Strip backdrop;
 
 	void initialize(const char *groundTexture, const char *backdropTexture) {
+		buildLanes();
+
+		water.upload("../river_cruise/texture/water.png");
+		bank.upload(groundTexture);
+		backdrop.upload(backdropTexture);
+	}
+
+	void buildLanes() {
 		water.begin(textureTileLength);
 		water.addLane(-riverHalfWidth, 0.0f, riverHalfWidth, 0.0f);
-		water.upload("../river_cruise/texture/water.png");
 
 		// ground, slope, slope, ground. Each lane is listed with its lower-x
 		// side first, so the triangles all wind the same way and face up.
@@ -1254,14 +1323,19 @@ struct Landscape {
 		bank.addLane(-top, bankHeight, -edge, 0.0f);
 		bank.addLane(edge, 0.0f, top, bankHeight);
 		bank.addLane(top, bankHeight, out, bankHeight);
-		bank.upload(groundTexture);
 
 		backdrop.begin(backdropTile);
 		// don't put shadows on a painted backdrop
 		backdrop.shadowed = 0.0f;
 		backdrop.addWall(-1.0f, backdropAcross, bankHeight, backdropHeight);
 		backdrop.addWall(1.0f, backdropAcross, bankHeight, backdropHeight);
-		backdrop.upload(backdropTexture);
+	}
+
+	void rebuild() {
+		buildLanes();
+		water.uploadGeometry();
+		bank.uploadGeometry();
+		backdrop.uploadGeometry();
 	}
 
 	// the current carries the water downstream
@@ -1344,81 +1418,87 @@ struct Jungle {
 		static const float treeRadius[treeTypes] = { 2.60f, 3.16f, 2.99f, 7.17f, 1.58f };
 		static const float bushBase[bushTypes] = { 1.29f, 1.53f, 2.27f };
 
-		srand(20261216);
+				trees.clear();
+		bushes.clear();
 
-		for (int i = 0; i < riverSteps; i++) {
-			for (int side = -1; side <= 1; side += 2) {
-				int count = 2;
-				if (rand() % 100 < 80)
-					count++;
+		// preserve segments for backtracking along the river
+		for (int s = 0; s < segmentCount; s++) {
+			srand(20261216 + (riverSegment + s) * 7919);
 
-				for (int k = 0; k < count; k++) {
-					Placement p;
-					p.type = rand() % treeTypes;
+			for (int i = s * segmentSteps; i < (s + 1) * segmentSteps; i++) {
+				for (int side = -1; side <= 1; side += 2) {
+					int count = 2;
+					if (rand() % 100 < 80)
+						count++;
 
-					float f = (rand() % 100) / 100.0f;
-					float g = (rand() % 100) / 100.0f;
-					p.rotation = (rand() % 360) * 3.14159265f / 180.0f;
-					// A wide range, so some trees sit low enough to close the gap
-					// between the canopy and the undergrowth
-					p.scale = 0.4f + (rand() % 100) / 100.0f * 0.9f;
+					for (int k = 0; k < count; k++) {
+						Placement p;
+						p.type = rand() % treeTypes;
 
-					// The nearest the trunk may stand is where its own edge meets the
-					// water, so a tree can grow on the slope but never over the river.
-					float radius = treeRadius[p.type] * p.scale;
-					float gg = g * g;
-					float across = riverHalfWidth + radius + gg * gg * 20.0f;
+						float f = (rand() % 100) / 100.0f;
+						float g = (rand() % 100) / 100.0f;
+						p.rotation = (rand() % 360) * 3.14159265f / 180.0f;
+						p.scale = 0.4f + (rand() % 100) / 100.0f * 0.9f;
 
-					// A tree whose base is on the slope grows out over the water
-					float onSlope = (riverHalfWidth + bankSlopeWidth - (across - radius)) / bankSlopeWidth;
-					if (onSlope < 0.0f)
-						onSlope = 0.0f;
-					if (onSlope > 1.0f)
-						onSlope = 1.0f;
-					p.lean = onSlope * (0.10f + (rand() % 100) / 100.0f * 0.17f);
-					p.leanAxis = glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), riverRight[i]) * (float)(-side);
+						float radius = treeRadius[p.type] * p.scale;
+						float gg = g * g;
+						float across = riverHalfWidth + radius + gg * gg * 20.0f;
 
-					// sink trees so they look like they're growing out of the ground
-					float baseY = groundHeight(across - radius) - (0.10f + 0.15f * p.scale);
+						// A tree whose base is on the slope grows out over the water
+						float onSlope = (riverHalfWidth + bankSlopeWidth - (across - radius)) / bankSlopeWidth;
+						if (onSlope < 0.0f)
+							onSlope = 0.0f;
+						if (onSlope > 1.0f)
+							onSlope = 1.0f;
+						p.lean = onSlope * (0.10f + (rand() % 100) / 100.0f * 0.17f);
+						p.leanAxis = glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), riverRight[i]) * (float)(-side);
 
-					// sink it far enough that the lifted side stays under the ground
-					float lift = radius * sinf(p.lean) - (groundHeight(across + radius) - groundHeight(across - radius));
-					if (lift > 0.0f)
-						baseY -= lift;
-					glm::vec3 c = riverCentre[i] * (1.0f - f) + riverCentre[i + 1] * f;
-					p.position = c + riverRight[i] * (side * across) + glm::vec3(0.0f, baseY, 0.0f);
+						// sink trees so they look like they're growing out of the ground
+						float baseY = groundHeight(across - radius) - (0.10f + 0.15f * p.scale);
 
-					trees.push_back(p);
-				}
+						// sink it far enough that the lifted side stays under the ground
+						float lift = radius * sinf(p.lean) - (groundHeight(across + radius) - groundHeight(across - radius));
+						if (lift > 0.0f)
+							baseY -= lift;
+						glm::vec3 c = riverCentre[i] * (1.0f - f) + riverCentre[i + 1] * f;
+						p.position = c + riverRight[i] * (side * across) + glm::vec3(0.0f, baseY, 0.0f);
 
-				// Bushes, close to the water
-				count = 3;
-				if (rand() % 100 < 50)
-					count++;
+						trees.push_back(p);
+					}
 
-				for (int k = 0; k < count; k++) {
-					Placement p;
-					p.type = rand() % bushTypes;
+					// Bushes, close to the water
+					count = 3;
+					if (rand() % 100 < 50)
+						count++;
 
-					float f = (rand() % 100) / 100.0f;
-					float g = (rand() % 100) / 100.0f;
-					// Bushes have no trunk to expose, so they may sit on the slope
-					float across = riverHalfWidth + 0.2f + g * g * 6.0f;
+					for (int k = 0; k < count; k++) {
+						Placement p;
+						p.type = rand() % bushTypes;
 
-					p.rotation = (rand() % 360) * 3.14159265f / 180.0f;
-					p.scale = 0.20f + g * 0.25f;
-					p.lean = 0.0f;
-					p.leanAxis = glm::vec3(0.0f, 0.0f, 1.0f);
+						float f = (rand() % 100) / 100.0f;
+						float g = (rand() % 100) / 100.0f;
+						float across = riverHalfWidth + 0.2f + g * g * 6.0f;
 
-					glm::vec3 c = riverCentre[i] * (1.0f - f) + riverCentre[i + 1] * f;
-					p.position = c + riverRight[i] * (side * across);
-					// Sink it so the underside of the canopy is just below the ground
-					p.position.y = groundHeight(across) - bushBase[p.type] * p.scale - 0.05f;
+						p.rotation = (rand() % 360) * 3.14159265f / 180.0f;
+						p.scale = 0.20f + g * 0.25f;
+						p.lean = 0.0f;
+						p.leanAxis = glm::vec3(0.0f, 0.0f, 1.0f);
 
-					bushes.push_back(p);
+						glm::vec3 c = riverCentre[i] * (1.0f - f) + riverCentre[i + 1] * f;
+						p.position = c + riverRight[i] * (side * across);
+						// Sink it so the underside of the canopy is just below the ground
+						p.position.y = groundHeight(across) - bushBase[p.type] * p.scale - 0.05f;
+
+						bushes.push_back(p);
+					}
 				}
 			}
 		}
+	}
+
+	void rebuild() {
+		land.rebuild();
+		build();
 	}
 
 	void flow(float deltaTime) {
@@ -1442,8 +1522,6 @@ struct Jungle {
 
 	// trees.
 	void renderSolid(glm::mat4 matrix, bool depth) {
-		float reach = depth ? shadowRadius : treeDrawDistance;
-
 		for (int t = 0; t < treeTypes; t++) {
 			if (!hasTrunk[t])
 				continue;
@@ -1451,7 +1529,7 @@ struct Jungle {
 				Placement &p = trees[k];
 				if (p.type != t)
 					continue;
-				if (glm::distance(p.position, boatPosition) > reach)
+				if (glm::distance(p.position, boatPosition) > treeDrawDistance)
 					continue;
 				if (depth)
 					treeSolid[t].renderDepth(matrix, placementMatrix(p));
@@ -1462,10 +1540,8 @@ struct Jungle {
 	}
 
 	// leaves
-	void renderCards(glm::mat4 matrix, bool depth) {
-		float treeReach = depth ? shadowRadius : treeDrawDistance;
-		float bushReach = depth ? shadowRadius : bushDrawDistance;
-
+	void renderCards(glm::mat4 matrix, bool depth)
+	{
 		glDisable(GL_CULL_FACE);
 
 		for (int t = 0; t < treeTypes; t++) {
@@ -1473,7 +1549,7 @@ struct Jungle {
 				Placement &p = trees[k];
 				if (p.type != t)
 					continue;
-				if (glm::distance(p.position, boatPosition) > treeReach)
+				if (glm::distance(p.position, boatPosition) > treeDrawDistance)
 					continue;
 				if (depth)
 					treeCard[t].renderDepth(matrix, placementMatrix(p));
@@ -1482,22 +1558,23 @@ struct Jungle {
 			}
 		}
 		for (int t = 0; t < bushTypes; t++) {
-			for (size_t k = 0; k < bushes.size(); k++) {
-				Placement &p = bushes[k];
-				if (p.type != t)
-					continue;
-				if (glm::distance(p.position, boatPosition) > bushReach)
-					continue;
-				if (depth)
-					bush[t].renderDepth(matrix, placementMatrix(p));
-				else
-					bush[t].render(matrix, placementMatrix(p));
+			for (int t = 0; t < bushTypes; t++) {
+				for (size_t k = 0; k < bushes.size(); k++) {
+					Placement &p = bushes[k];
+					if (p.type != t)
+						continue;
+					if (glm::distance(p.position, boatPosition) > bushDrawDistance)
+						continue;
+					if (depth)
+						bush[t].renderDepth(matrix, placementMatrix(p));
+					else
+						bush[t].render(matrix, placementMatrix(p));
+				}
 			}
+
+			glEnable(GL_CULL_FACE);
 		}
-
-		glEnable(GL_CULL_FACE);
 	}
-
 	void cleanup() {
 		land.cleanup();
 		for (int t = 0; t < treeTypes; t++) {
@@ -1781,10 +1858,14 @@ static void moveBoat(float deltaTime) {
 	boatSpeed -= boatSpeed * drag * deltaTime;
 	boatTurnRate -= boatTurnRate * turnDrag * deltaTime;
 
-	if (boatPosition.x < -riverHalfWidth + 1.5f)
-		boatPosition.x = -riverHalfWidth + 1.5f;
-	if (boatPosition.x > riverHalfWidth - 1.5f)
-		boatPosition.x = riverHalfWidth - 1.5f;
+	// keep it between the banks, measured across the river
+	glm::vec2 place = riverPlace(boatPosition);
+	float limit = riverHalfWidth - 1.5f;
+
+	if (place.y > limit || place.y < -limit) {
+		float target = place.y > limit ? limit : -limit;
+		boatPosition += riverPoint(place.x, target) - riverPoint(place.x, place.y);
+	}
 }
 
 // The boat model lies along x, so turn it to face the heading. It is lowered
@@ -2105,6 +2186,8 @@ int main(void)
 		lastTime = currentTime;
 
 		moveBoat(deltaTime);
+		if (rollRiver())
+			jungle.rebuild();
 		finEvent.advance(deltaTime, finDuration);
 		flockEvent.advance(deltaTime, flockDuration);
 		moveFlyover(deltaTime);
@@ -2262,3 +2345,4 @@ static void key_callback(GLFWwindow *window, int key, int scancode, int action, 
 	if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS)
 		glfwSetWindowShouldClose(window, GL_TRUE);
 }
+
