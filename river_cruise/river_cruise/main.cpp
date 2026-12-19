@@ -2,6 +2,8 @@
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 // GLTF model loader
 #define TINYGLTF_IMPLEMENTATION
@@ -24,10 +26,16 @@ static int windowWidth = 1024;
 static int windowHeight = 768;
 
 static void key_callback(GLFWwindow *window, int key, int scancode, int action, int mode);
+static void cursor_callback(GLFWwindow *window, double xpos, double ypos);
 
 // Camera (in metres)
 static glm::vec3 eye_center(0.0f, 1.2f, 0.0f);
 static glm::vec3 up(0.0f, 1.0f, 0.0f);
+// Mouse look, independent of boat
+static const float lookYawRange = 1.5f;
+static const float lookPitchRange = 1.2f;
+static float lookYaw = 0.0f;
+static float lookPitch = 0.0f;
 static float FoV = 45.0f;
 static float zNear = 0.1f;
 static float zFar = 300.0f;
@@ -53,6 +61,8 @@ static GLuint depthTexture;
 static GLuint depthProgramID;
 static GLuint depthMatrixID;
 static GLuint depthSamplerID;
+static GLuint depthSkinnedID;
+static GLuint depthJointMatricesID;
 
 // boat
 static glm::vec3 boatPosition(0.0f, 0.0f, 0.0f);
@@ -89,6 +99,25 @@ static float finTimer = -1.0f;			// negative when there is no fin
 static float finHeading = 0.0f;
 static glm::vec3 finStart(0.0f, 0.0f, 0.0f);
 static glm::vec3 finForward(0.0f, 0.0f, -1.0f);
+
+// A flock, on a key press: it bursts out of the canopy ahead, spirals up over
+// the river and climbs away
+static const int flockCount = 5;
+static const float flockDuration = 20.0f;
+static const float flockTurns = 2.5f;		// the half turn leaves them on the far bank
+static const float flockRadius = 8.0f;		// the circle is centred over the river
+static const float flockCanopy = 6.0f;		// how deep in the trees they start
+static const float flockLift = 10.0f;		// how far they climb getting clear of them
+static const float flockClimb = 28.0f;		// and again on the way out
+static const float flockAhead = 38.0f;		// how far ahead of the boat those trees are
+static const float flockAway = 3.0f;		// how far out they break at the end
+static const float flockSpread = 0.2f;		// radians between one bird and the next
+static const float flockScale = 2.0f;		// the model is 1.2 m across the wings
+static const float flockBank = -0.45f;		// they circle left, so that wing drops
+static const float flockFlapOffset = 0.23f;	// so they do not all flap together
+static float flockTimer = -1.0f;		// negative when there is no flock
+static float flockSide = 1.0f;			// which bank they came up from
+static glm::vec3 flockCentre(0.0f, 0.0f, 0.0f);
 
 // river
 static const float riverHalfWidth = 4.0f;
@@ -363,6 +392,11 @@ struct Model {
 	GLuint textureSamplerID;
 	GLuint textureID;
 	GLuint programID;
+	GLuint skinnedID;
+	GLuint jointMatricesID;
+
+	// true for a model whose own normals we throw away in favour of flat ones
+	bool flatNormals = false;
 
 	tinygltf::Model model;
 
@@ -397,6 +431,198 @@ struct Model {
 		return res;
 	}
 
+	// Skinning
+	struct SkinObject {
+		std::vector<glm::mat4> inverseBindMatrices;
+		std::vector<glm::mat4> globalJointTransforms;
+		std::vector<glm::mat4> jointMatrices;
+	};
+	struct SamplerObject {
+		std::vector<float> input;
+		std::vector<glm::vec4> output;
+		int interpolation;
+	};
+	struct AnimationObject {
+		std::vector<SamplerObject> samplers;
+	};
+	std::vector<SkinObject> skinObjects;
+	std::vector<AnimationObject> animationObjects;
+
+	glm::mat4 getNodeTransform(const tinygltf::Node &node) {
+		glm::mat4 transform(1.0f);
+
+		if (node.matrix.size() == 16) {
+			transform = glm::make_mat4(node.matrix.data());
+		} else {
+			if (node.translation.size() == 3) {
+				transform = glm::translate(transform, glm::vec3(node.translation[0], node.translation[1], node.translation[2]));
+			}
+			if (node.rotation.size() == 4) {
+				glm::quat q(node.rotation[3], node.rotation[0], node.rotation[1], node.rotation[2]);
+				transform *= glm::mat4_cast(q);
+			}
+			if (node.scale.size() == 3) {
+				transform = glm::scale(transform, glm::vec3(node.scale[0], node.scale[1], node.scale[2]));
+			}
+		}
+		return transform;
+	}
+
+	void computeLocalNodeTransform(const tinygltf::Model &model, int nodeIndex,
+		std::vector<glm::mat4> &localTransforms) {
+		const tinygltf::Node &node = model.nodes[nodeIndex];
+		localTransforms[nodeIndex] = getNodeTransform(node);
+
+		for (size_t i = 0; i < node.children.size(); i++)
+			computeLocalNodeTransform(model, node.children[i], localTransforms);
+	}
+
+	void computeGlobalNodeTransform(const tinygltf::Model &model,
+		const std::vector<glm::mat4> &localTransforms, int nodeIndex,
+		const glm::mat4 &parentTransform, std::vector<glm::mat4> &globalTransforms) {
+		globalTransforms[nodeIndex] = parentTransform * localTransforms[nodeIndex];
+
+		const tinygltf::Node &node = model.nodes[nodeIndex];
+		for (size_t i = 0; i < node.children.size(); i++)
+			computeGlobalNodeTransform(model, localTransforms, node.children[i], globalTransforms[nodeIndex], globalTransforms);
+	}
+
+	void prepareSkinning(const tinygltf::Model &model) {
+		for (size_t i = 0; i < model.skins.size(); i++) {
+			SkinObject skinObject;
+			const tinygltf::Skin &skin = model.skins[i];
+
+			const tinygltf::Accessor &accessor = model.accessors[skin.inverseBindMatrices];
+			const tinygltf::BufferView &bufferView = model.bufferViews[accessor.bufferView];
+			const tinygltf::Buffer &buffer = model.buffers[bufferView.buffer];
+			const float *ptr = reinterpret_cast<const float *>(
+				buffer.data.data() + accessor.byteOffset + bufferView.byteOffset);
+
+			skinObject.inverseBindMatrices.resize(accessor.count);
+			for (size_t j = 0; j < accessor.count; j++)
+				skinObject.inverseBindMatrices[j] = glm::make_mat4(ptr + j * 16);
+
+			skinObject.globalJointTransforms.resize(model.nodes.size());
+			skinObject.jointMatrices.resize(skin.joints.size());
+
+			std::vector<glm::mat4> localNodeTransforms(model.nodes.size(), glm::mat4(1.0f));
+			computeLocalNodeTransform(model, skin.joints[0], localNodeTransforms);
+			computeGlobalNodeTransform(model, localNodeTransforms, skin.joints[0], glm::mat4(1.0f), skinObject.globalJointTransforms);
+
+			for (size_t j = 0; j < skin.joints.size(); j++)
+				skinObject.jointMatrices[j] = skinObject.globalJointTransforms[skin.joints[j]] * skinObject.inverseBindMatrices[j];
+
+			skinObjects.push_back(skinObject);
+		}
+	}
+
+	int findKeyframeIndex(const std::vector<float> &times, float animationTime) {
+		int left = 0;
+		int right = (int)times.size() - 1;
+
+		while (left <= right) {
+			int mid = (left + right) / 2;
+
+			if (mid + 1 < (int)times.size() && times[mid] <= animationTime && animationTime < times[mid + 1])
+				return mid;
+			else if (times[mid] > animationTime)
+				right = mid - 1;
+			else
+				left = mid + 1;
+		}
+		return (int)times.size() - 2;
+	}
+
+	void prepareAnimation(const tinygltf::Model &model) {
+		for (size_t a = 0; a < model.animations.size(); a++) {
+			AnimationObject animationObject;
+
+			for (size_t s = 0; s < model.animations[a].samplers.size(); s++) {
+				const tinygltf::AnimationSampler &sampler = model.animations[a].samplers[s];
+				SamplerObject samplerObject;
+
+				const tinygltf::Accessor &inputAccessor = model.accessors[sampler.input];
+				const tinygltf::BufferView &inputBufferView = model.bufferViews[inputAccessor.bufferView];
+				const tinygltf::Buffer &inputBuffer = model.buffers[inputBufferView.buffer];
+
+				const unsigned char *inputPtr = &inputBuffer.data[inputBufferView.byteOffset + inputAccessor.byteOffset];
+				int stride = inputAccessor.ByteStride(inputBufferView);
+
+				samplerObject.input.resize(inputAccessor.count);
+				for (size_t i = 0; i < inputAccessor.count; i++)
+					samplerObject.input[i] = *reinterpret_cast<const float *>(inputPtr + i * stride);
+
+				animationObject.samplers.push_back(samplerObject);
+			}
+			animationObjects.push_back(animationObject);
+		}
+	}
+
+	void updateAnimation(const tinygltf::Model &model, const tinygltf::Animation &anim,
+		const AnimationObject &animationObject, float time, std::vector<glm::mat4> &nodeTransforms) {
+		for (size_t c = 0; c < anim.channels.size(); c++) {
+			const tinygltf::AnimationChannel &channel = anim.channels[c];
+			const tinygltf::AnimationSampler &sampler = anim.samplers[channel.sampler];
+
+			const tinygltf::Accessor &outputAccessor = model.accessors[sampler.output];
+			const tinygltf::BufferView &outputBufferView = model.bufferViews[outputAccessor.bufferView];
+			const tinygltf::Buffer &outputBuffer = model.buffers[outputBufferView.buffer];
+
+			// loop the animation, then find the pair of keys we are between
+			const std::vector<float> &times = animationObject.samplers[channel.sampler].input;
+			float animationTime = fmod(time, times.back());
+			int keyframeIndex = findKeyframeIndex(times, animationTime);
+
+			const unsigned char *outputPtr = &outputBuffer.data[outputBufferView.byteOffset + outputAccessor.byteOffset];
+
+			float t = (animationTime - times[keyframeIndex]) / (times[keyframeIndex + 1] - times[keyframeIndex]);
+			if (t < 0.0f) t = 0.0f;
+
+			if (channel.target_path == "translation") {
+				glm::vec3 translation0, translation1;
+				memcpy(&translation0, outputPtr + keyframeIndex * 3 * sizeof(float), 3 * sizeof(float));
+				memcpy(&translation1, outputPtr + (keyframeIndex + 1) * 3 * sizeof(float), 3 * sizeof(float));
+
+				nodeTransforms[channel.target_node] = glm::translate(nodeTransforms[channel.target_node],
+					translation0 + t * (translation1 - translation0));
+
+			} else if (channel.target_path == "rotation") {
+				glm::quat rotation0, rotation1;
+				memcpy(&rotation0, outputPtr + keyframeIndex * 4 * sizeof(float), 4 * sizeof(float));
+				memcpy(&rotation1, outputPtr + (keyframeIndex + 1) * 4 * sizeof(float), 4 * sizeof(float));
+
+				nodeTransforms[channel.target_node] *= glm::mat4_cast(glm::slerp(rotation0, rotation1, t));
+
+			} else if (channel.target_path == "scale") {
+				glm::vec3 scale0, scale1;
+				memcpy(&scale0, outputPtr + keyframeIndex * 3 * sizeof(float), 3 * sizeof(float));
+				memcpy(&scale1, outputPtr + (keyframeIndex + 1) * 3 * sizeof(float), 3 * sizeof(float));
+
+				nodeTransforms[channel.target_node] = glm::scale(nodeTransforms[channel.target_node],
+					scale0 + t * (scale1 - scale0));
+			}
+		}
+	}
+
+	void updateSkinning(const std::vector<glm::mat4> &nodeTransforms) {
+		const tinygltf::Skin &skin = model.skins[0];
+		SkinObject &skinObject = skinObjects[0];
+
+		computeGlobalNodeTransform(model, nodeTransforms, skin.joints[0], glm::mat4(1.0f), skinObject.globalJointTransforms);
+
+		for (size_t i = 0; i < skin.joints.size(); i++)
+			skinObject.jointMatrices[i] = skinObject.globalJointTransforms[skin.joints[i]] * skinObject.inverseBindMatrices[i];
+	}
+
+	void update(float time) {
+		if (model.skins.empty() || model.animations.empty())
+			return;
+
+		std::vector<glm::mat4> nodeTransforms(model.nodes.size(), glm::mat4(1.0f));
+		updateAnimation(model, model.animations[0], animationObjects[0], time, nodeTransforms);
+		updateSkinning(nodeTransforms);
+	}
+
 	void initialize(const char *filename) {
 		if (!loadModel(model, filename)) {
 			return;
@@ -404,6 +630,10 @@ struct Model {
 
 		// Prepare buffers for rendering
 		primitiveObjects = bindModel(model);
+
+		// model with skeleton also needs its joints and its keyframes
+		prepareSkinning(model);
+		prepareAnimation(model);
 
 		// Create and compile our GLSL program from the shaders
 		programID = LoadShadersFromFile("../river_cruise/shader/scene.vert", "../river_cruise/shader/scene.frag");
@@ -422,6 +652,8 @@ struct Model {
 		shadowedID = glGetUniformLocation(programID, "shadowed");
 		lightMatrixID = glGetUniformLocation(programID, "lightVP");
 		shadowMapID = glGetUniformLocation(programID, "shadowMap");
+		skinnedID = glGetUniformLocation(programID, "skinned");
+		jointMatricesID = glGetUniformLocation(programID, "jointMatrices");
 	}
 
 	void bindMesh(std::vector<PrimitiveObject> &primitiveObjects,
@@ -476,6 +708,9 @@ struct Model {
 				std::cout << "Attrib: " << attrib.first << std::endl;
 				if (attrib.first.compare("POSITION") == 0) vaa = 0;
 				if (attrib.first.compare("TEXCOORD_0") == 0) vaa = 1;
+				if (attrib.first.compare("NORMAL") == 0 && !flatNormals) vaa = 2;
+				if (attrib.first.compare("JOINTS_0") == 0) vaa = 3;
+				if (attrib.first.compare("WEIGHTS_0") == 0) vaa = 4;
 
 				if (vaa > -1) {
 					glEnableVertexAttribArray(vaa);
@@ -487,32 +722,34 @@ struct Model {
 				}
 			}
 
-			// autogen normals for tree, find tree vertex positions in gltf file data
-			const tinygltf::Accessor &posAccessor = model.accessors[primitive.attributes["POSITION"]];
-			const tinygltf::BufferView &posView = model.bufferViews[posAccessor.bufferView];
-			const tinygltf::Buffer &posBuffer = model.buffers[posView.buffer];
-			const GLfloat *vertex_buffer_data = (const GLfloat *)(&posBuffer.data.at(0) + posView.byteOffset + posAccessor.byteOffset);
+			if (flatNormals) {
+				// autogen normals for tree, find tree vertex positions in gltf file data
+				const tinygltf::Accessor &posAccessor = model.accessors[primitive.attributes["POSITION"]];
+				const tinygltf::BufferView &posView = model.bufferViews[posAccessor.bufferView];
+				const tinygltf::Buffer &posBuffer = model.buffers[posView.buffer];
+				const GLfloat *vertex_buffer_data = (const GLfloat *)(&posBuffer.data.at(0) + posView.byteOffset + posAccessor.byteOffset);
 
-			std::vector<GLfloat> normal_buffer_data(posAccessor.count * 3);
-			for (size_t f = 0; f < posAccessor.count / 3; ++f) {      // one face per triangle
-				size_t s = 3 * f;                                       // first corner of this triangle
-				glm::vec3 v0(vertex_buffer_data[3*s], vertex_buffer_data[3*s+1], vertex_buffer_data[3*s+2]);
-				glm::vec3 v1(vertex_buffer_data[3*(s+1)], vertex_buffer_data[3*(s+1)+1], vertex_buffer_data[3*(s+1)+2]);
-				glm::vec3 v2(vertex_buffer_data[3*(s+2)], vertex_buffer_data[3*(s+2)+1], vertex_buffer_data[3*(s+2)+2]);
-				glm::vec3 n = glm::normalize(glm::cross(v1 - v0, v2 - v0));
-				for (int k = 0; k < 3; ++k) {
-					normal_buffer_data[3*(s+k)] = n.x;
-					normal_buffer_data[3*(s+k) + 1] = n.y;
-					normal_buffer_data[3*(s+k) + 2] = n.z;
+				std::vector<GLfloat> normal_buffer_data(posAccessor.count * 3);
+				for (size_t f = 0; f < posAccessor.count / 3; ++f) {      // one face per triangle
+					size_t s = 3 * f;                                       // first corner of this triangle
+					glm::vec3 v0(vertex_buffer_data[3*s], vertex_buffer_data[3*s+1], vertex_buffer_data[3*s+2]);
+					glm::vec3 v1(vertex_buffer_data[3*(s+1)], vertex_buffer_data[3*(s+1)+1], vertex_buffer_data[3*(s+1)+2]);
+					glm::vec3 v2(vertex_buffer_data[3*(s+2)], vertex_buffer_data[3*(s+2)+1], vertex_buffer_data[3*(s+2)+2]);
+					glm::vec3 n = glm::normalize(glm::cross(v1 - v0, v2 - v0));
+					for (int k = 0; k < 3; ++k) {
+						normal_buffer_data[3*(s+k)] = n.x;
+						normal_buffer_data[3*(s+k) + 1] = n.y;
+						normal_buffer_data[3*(s+k) + 2] = n.z;
+					}
 				}
-			}
 
-			// Create a vertex buffer object to store the vertex normals
-			glGenBuffers(1, &normalBufferID);
-			glBindBuffer(GL_ARRAY_BUFFER, normalBufferID);
-			glBufferData(GL_ARRAY_BUFFER, normal_buffer_data.size() * sizeof(GLfloat), normal_buffer_data.data(), GL_STATIC_DRAW);
-			glEnableVertexAttribArray(2);
-			glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 0, 0);
+				// Create a vertex buffer object to store the vertex normals
+				glGenBuffers(1, &normalBufferID);
+				glBindBuffer(GL_ARRAY_BUFFER, normalBufferID);
+				glBufferData(GL_ARRAY_BUFFER, normal_buffer_data.size() * sizeof(GLfloat), normal_buffer_data.data(), GL_STATIC_DRAW);
+				glEnableVertexAttribArray(2);
+				glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 0, 0);
+			}
 
 			// Texture mapping
 			if (model.textures.size() > 0) {
@@ -657,6 +894,10 @@ struct Model {
 		glUniform1f(uvScrollID, 0.0f);
 		glUniform1f(shadowedID, 1.0f);
 
+		glUniform1f(skinnedID, skinObjects.empty() ? 0.0f : 1.0f);
+		if (!skinObjects.empty())
+			glUniformMatrix4fv(jointMatricesID, (GLsizei)skinObjects[0].jointMatrices.size(), GL_FALSE, &skinObjects[0].jointMatrices[0][0][0]);
+
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, textureID);
 		glUniform1i(textureSamplerID, 0);
@@ -678,9 +919,14 @@ struct Model {
 		glUniformMatrix4fv(depthMatrixID, 1, GL_FALSE, &depthMVP[0][0]);
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, textureID);
-		glUniform1i(depthSamplerID, 0);
+		glUniform1f(depthSkinnedID, skinObjects.empty() ? 0.0f : 1.0f);
+		if (!skinObjects.empty())
+			glUniformMatrix4fv(depthJointMatricesID, (GLsizei)skinObjects[0].jointMatrices.size(), GL_FALSE, &skinObjects[0].jointMatrices[0][0][0]);
 
 		drawModel(primitiveObjects, model);
+
+		// depth program is shared
+		glUniform1f(depthSkinnedID, 0.0f);
 	}
 
 	void cleanup() {
@@ -1546,6 +1792,84 @@ static float finFade() {
 	return t < 0.0f ? 0.0f : t;
 }
 
+// Where bird i is at time t: it lifts out of the canopy, spirals out and up
+// over the river, and keeps climbing until it is out of sight
+static glm::vec3 birdPosition(int i, float t) {
+	float u = t / flockDuration;
+	float eased = u * u * (3.0f - 2.0f * u);	// so they do not burst out at full speed
+
+	// up out of the trees, round over the river, then outwards to the far bank
+	float angle = flockSide * 1.5707963f + flockTurns * 2.0f * 3.14159265f * eased - i * flockSpread;
+	float radius = flockRadius * (1.0f + flockAway * powf(u, 6.0f));
+	float height = flockCanopy + flockLift * (1.0f - powf(1.0f - u, 4.0f))
+		+ flockClimb * powf(u, 5.0f) - flockClimb * powf(u, 5.0f) + i * 0.5f;
+
+	return flockCentre + glm::vec3(radius * sinf(angle), height, radius * cosf(angle));
+}
+
+// beak points along +z
+static glm::mat4 birdMatrix(int i) {
+	glm::vec3 p = birdPosition(i, flockTimer);
+	glm::vec3 step = birdPosition(i, flockTimer + 0.05f) - p;
+
+	glm::mat4 m = glm::translate(glm::mat4(1.0f), p);
+	m = glm::rotate(m, atan2f(step.x, step.z), glm::vec3(0.0f, 1.0f, 0.0f));
+	m = glm::rotate(m, flockBank, glm::vec3(0.0f, 0.0f, 1.0f));
+	return glm::scale(m, glm::vec3(flockScale));
+}
+
+// start in the trees ahead of the boat
+static void startFlock() {
+	// the circle is centred over the river; they come up from whichever bank has room
+	flockSide = boatPosition.x > 0.0f ? -1.0f : 1.0f;
+	flockCentre = boatPosition + boatForward() * flockAhead;
+	flockCentre.y = 0.0f;
+	flockTimer = 0.0f;
+}
+
+static void moveFlock(float deltaTime) {
+	if (flockTimer < 0.0f)
+		return;
+
+	flockTimer += deltaTime;
+	if (flockTimer > flockDuration)
+		flockTimer = -1.0f;
+}
+
+// One model drawn several times
+struct Flock {
+	Model bird;
+
+	void initialize() {
+		bird.flatNormals = false;
+		bird.initialize("../river_cruise/model/bird/bird.gltf");
+	}
+
+	void render(glm::mat4 cameraMatrix) {
+		glDisable(GL_CULL_FACE);
+		for (int i = 0; i < flockCount; i++) {
+			bird.update(flockTimer + i * flockFlapOffset);
+			bird.render(cameraMatrix, birdMatrix(i));
+		}
+
+		glEnable(GL_CULL_FACE);
+	}
+
+	void renderDepth(glm::mat4 lightMatrix) {
+		glDisable(GL_CULL_FACE);
+		for (int i = 0; i < flockCount; i++) {
+			bird.update(flockTimer + i * flockFlapOffset);
+			bird.renderDepth(lightMatrix, birdMatrix(i));
+		}
+
+		glEnable(GL_CULL_FACE);
+	}
+
+	void cleanup() {
+		bird.cleanup();
+	}
+};
+
 static void initializeShadowMap() {
 	glfwGetFramebufferSize(window, &framebufferWidth, &framebufferHeight);
 
@@ -1580,6 +1904,8 @@ static void initializeShadowMap() {
 
 	depthMatrixID = glGetUniformLocation(depthProgramID, "depthMatrix");
 	depthSamplerID = glGetUniformLocation(depthProgramID, "textureSampler");
+	depthSkinnedID = glGetUniformLocation(depthProgramID, "skinned");
+	depthJointMatricesID = glGetUniformLocation(depthProgramID, "jointMatrices");
 }
 
 int main(void)
@@ -1609,6 +1935,8 @@ int main(void)
 	// Ensure we can capture the escape key being pressed below
 	glfwSetInputMode(window, GLFW_STICKY_KEYS, GL_TRUE);
 	glfwSetKeyCallback(window, key_callback);
+	glfwSetCursorPosCallback(window, cursor_callback);
+	glfwSetCursorPos(window, windowWidth / 2, windowHeight / 2);
 
 	// Load OpenGL functions, gladLoadGL returns the loaded version, 0 on error.
 	int version = gladLoadGL(glfwGetProcAddress);
@@ -1643,6 +1971,8 @@ int main(void)
 	Fin fin;
 	fin.initialize();
 
+	Flock flock;
+	flock.initialize();
 	// Camera setup
 	glm::mat4 viewMatrix, projectionMatrix;
 	projectionMatrix = glm::perspective(glm::radians(FoV), (float)windowWidth / windowHeight, zNear, zFar);
@@ -1667,6 +1997,7 @@ int main(void)
 
 		moveBoat(deltaTime);
 		moveFin(deltaTime);
+		moveFlock(deltaTime);
 		jungle.flow(deltaTime);
 
 		// the sun stays above the boat, so the river is lit the same wherever we are
@@ -1675,7 +2006,12 @@ int main(void)
 		// the camera sits in the boat, looking ahead
 		glm::vec3 forward = boatForward();
 		eye_center = boatPosition + glm::vec3(0.0f, 1.1f, 0.0f) - forward * 2.0f;
-		viewMatrix = glm::lookAt(eye_center, eye_center + forward, up);
+
+		float lookHeading = boatHeading + lookYaw;
+		glm::vec3 look(sinf(lookHeading) * cosf(lookPitch),
+			sinf(lookPitch),
+			-cosf(lookHeading) * cosf(lookPitch));
+		viewMatrix = glm::lookAt(eye_center, eye_center + look, up);
 		glm::mat4 vp = projectionMatrix * viewMatrix;
 
 		// the sun looks down at the boat from its fixed offset
@@ -1694,6 +2030,9 @@ int main(void)
 		oarRight.renderDepth(lightVP, oarMatrix(oarPivotRight, -1.0f));
 		if (finTimer >= 0.0f)
 			fin.renderDepth(lightVP, finMatrix(), finTailMatrix());
+		if (flockTimer >= 0.0f)
+			flock.renderDepth(lightVP);
+
 		glDisable(GL_POLYGON_OFFSET_FILL);
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 		glViewport(0, 0, framebufferWidth, framebufferHeight);
@@ -1706,6 +2045,8 @@ int main(void)
 		oarRight.render(vp, oarMatrix(oarPivotRight, -1.0f));
 		if (finTimer >= 0.0f)
 			fin.render(vp, finMatrix(), finTailMatrix(), finPatchMatrix(), finTailPatchMatrix(), finFade());
+		if (flockTimer >= 0.0f)
+			flock.render(vp);
 
 		// FPS tracking
 		// Count number of frames over a few seconds and take average
@@ -1736,7 +2077,7 @@ int main(void)
 	oarLeft.cleanup();
 	oarRight.cleanup();
 	fin.cleanup();
-
+	flock.cleanup();
 	glDeleteFramebuffers(1, &depthFBO);
 	glDeleteTextures(1, &depthTexture);
 	glDeleteProgram(depthProgramID);
@@ -1745,6 +2086,24 @@ int main(void)
 	glfwTerminate();
 
 	return 0;
+}
+
+// cursor movement steers camera
+static void cursor_callback(GLFWwindow *window, double xpos, double ypos)
+{
+	if (xpos < 0 || xpos >= windowWidth || ypos < 0 || ypos > windowHeight)
+		return;
+
+	// Normalize to [0, 1]
+	float x = xpos / windowWidth;
+	float y = ypos / windowHeight;
+
+	// To [-1, 1] and flip y up
+	x = x * 2.0f - 1.0f;
+	y = 1.0f - y * 2.0f;
+
+	lookYaw = x * lookYawRange;
+	lookPitch = y * lookPitchRange;
 }
 
 static void key_callback(GLFWwindow *window, int key, int scancode, int action, int mode)
@@ -1777,6 +2136,9 @@ static void key_callback(GLFWwindow *window, int key, int scancode, int action, 
 		if (boatTurnRate > maxTurnRate)
 			boatTurnRate = maxTurnRate;
 	}
+
+	if (key == GLFW_KEY_B && action == GLFW_PRESS)
+		startFlock();
 
 	if (key == GLFW_KEY_F && action == GLFW_PRESS)
 		startFin();
