@@ -43,7 +43,7 @@ static float zFar = 300.0f;
 // Lighting "sun", extremely high up to fix shadow dancing
 static glm::vec3 lightOffset(600.0f, 2000.0f, 600.0f);
 static glm::vec3 lightPosition = lightOffset;
-static glm::vec3 lightIntensity(260000.0f, 260000.0f, 260000.0f);
+static glm::vec3 lightIntensity(300000.0f, 261000.0f, 216000.0f);	// warm, low jungle sun
 
 // Shadow mapping
 static const int shadowMapSize = 4096;
@@ -85,6 +85,29 @@ static const float oarStrokeRate = 1.1f;
 static const float oarTurnAngle = 0.55f;
 static float oarPhase = 0.0f;
 
+// once off animation. clock runs up from 0 while it plays, otherwise <0
+// wait counts down to the next one, for the ones that start themselves
+struct Event {
+	float time;
+	float wait;
+
+	bool running() const { return time >= 0.0f; }
+	void start() { time = 0.0f; }
+
+	// true on the one frame it finishes
+	bool advance(float deltaTime, float duration) {
+		if (time < 0.0f)
+			return false;
+
+		time += deltaTime;
+		if (time <= duration)
+			return false;
+
+		time = -1.0f;
+		return true;
+	}
+};
+
 // Shark fin, on a key press: it overtakes the boat, then sinks again
 static const float finSpeed = 9.0f;
 static const float finDuration = 6.0f;
@@ -95,10 +118,9 @@ static const float finTailOffset = -3.23f;
 static const float finTailDrop = -0.13f;
 static const float finTailSway = 0.32f;
 static const float finTailRate = 3.2f;
-static float finTimer = -1.0f;			// negative when there is no fin
-static float finHeading = 0.0f;
-static glm::vec3 finStart(0.0f, 0.0f, 0.0f);
-static glm::vec3 finForward(0.0f, 0.0f, -1.0f);
+static Event finEvent = { -1.0f, 0.0f };
+static float finAlong = 0.0f;			// how far along the river it started
+static float finAcross = 0.0f;			// and how far off the centre line
 
 // A flock, on a key press: it bursts out of the canopy ahead, spirals up over
 // the river and climbs away
@@ -108,16 +130,31 @@ static const float flockTurns = 2.5f;		// the half turn leaves them on the far b
 static const float flockRadius = 8.0f;		// the circle is centred over the river
 static const float flockCanopy = 6.0f;		// how deep in the trees they start
 static const float flockLift = 10.0f;		// how far they climb getting clear of them
-static const float flockClimb = 28.0f;		// and again on the way out
 static const float flockAhead = 38.0f;		// how far ahead of the boat those trees are
 static const float flockAway = 3.0f;		// how far out they break at the end
 static const float flockSpread = 0.2f;		// radians between one bird and the next
-static const float flockScale = 2.0f;		// the model is 1.2 m across the wings
+static const float birdScale = 2.0f;		// the model is 1.2 m across the wings
 static const float flockBank = -0.45f;		// they circle left, so that wing drops
 static const float flockFlapOffset = 0.23f;	// so they do not all flap together
-static float flockTimer = -1.0f;		// negative when there is no flock
+static Event flockEvent = { -1.0f, 0.0f };
 static float flockSide = 1.0f;			// which bank they came up from
 static glm::vec3 flockCentre(0.0f, 0.0f, 0.0f);
+
+// more birds crossing overhead
+static const int flyoverMax = 3;
+static const float flyoverDuration = 26.0f;
+static const float flyoverSpeed = 10.0f;
+static const float flyoverLow = 45.0f;
+static const float flyoverHigh = 70.0f;
+static const float flyoverGapMin = 25.0f;
+static const float flyoverGapMax = 55.0f;
+static const float flyoverElevation = 0.30f;
+static const float flyoverGap = 4.0f;		// metres between one bird and the next
+static int flyoverCount = 0;			// 0 when the sky is empty
+static Event flyoverEvent = { -1.0f, 12.0f };	// the first one crosses after 12 s
+static glm::vec3 flyoverStart(0.0f, 0.0f, 0.0f);
+static glm::vec3 flyoverStep(0.0f, 0.0f, 0.0f);
+static glm::vec3 flyoverOffset(0.0f, 0.0f, 0.0f);
 
 // river
 static const float riverHalfWidth = 4.0f;
@@ -144,6 +181,35 @@ static void buildCentreLine() {
 		riverCentre.push_back(glm::vec3(0.0f, 0.0f, riverStartZ - i * riverStepLength));
 		riverRight.push_back(glm::vec3(1.0f, 0.0f, 0.0f));
 	}
+}
+
+// Where a point sits on the river: x is how far along it, y is how far across
+static glm::vec2 riverPlace(glm::vec3 p) {
+	int best = 0;
+	float bestDistance = glm::length(p - riverCentre[0]);
+
+	for (int i = 1; i <= riverSteps; i++) {
+		float d = glm::length(p - riverCentre[i]);
+		if (d < bestDistance) {
+			bestDistance = d;
+			best = i;
+		}
+	}
+	return glm::vec2(best * riverStepLength, glm::dot(p - riverCentre[best], riverRight[best]));
+}
+
+// and the way back, so a thing can be steered by the river
+static glm::vec3 riverPoint(float along, float across)
+{
+	float f = along / riverStepLength;
+	int i = (int)f;
+	if (i < 0)
+		i = 0;
+	if (i > riverSteps - 1)
+		i = riverSteps - 1;
+	float t = f - i;
+
+	return riverCentre[i] * (1.0f - t) + riverCentre[i + 1] * t + riverRight[i] * across;
 }
 
 // placement of models on the river bank - where, turned and sized at random
@@ -1737,42 +1803,38 @@ static glm::mat4 oarMatrix(glm::vec3 pivot, float mirror) {
 	return glm::rotate(m, angle, glm::vec3(0.0f, 1.0f, 0.0f));
 }
 
-// The fin sets off behind the boat and off to one side, then overtakes it
+// The fin sets off behind the boat and off to one side, then overtakes it. follows the river center
 static void startFin() {
-	glm::vec3 forward = boatForward();
-	glm::vec3 right = glm::vec3(-forward.z, 0.0f, forward.x);
-	float side = boatPosition.x > 0.0f ? -1.0f : 1.0f;
-	finStart = boatPosition - forward * 20.0f + right * (finSideOffset * side);
-	finForward = forward;
-	finHeading = boatHeading;
-	finTimer = 0.0f;
-}
+	glm::vec2 here = riverPlace(boatPosition);
 
-static void moveFin(float deltaTime) {
-	if (finTimer < 0.0f)
-		return;
-	finTimer += deltaTime;
-	if (finTimer > finDuration)
-		finTimer = -1.0f;
+	finAlong = here.x - 20.0f;
+	finAcross = here.y > 0.0f ? -finSideOffset : finSideOffset;
+	finEvent.start();
 }
 
 static float finTailAngle() {
-	return finTailSway * sinf(finTailRate * finTimer);
+	return finTailSway * sinf(finTailRate * finEvent.time);
+}
+
+static glm::mat4 finBaseMatrix(float height) {
+	float along = finAlong + finSpeed * finEvent.time;
+	glm::vec3 p = riverPoint(along, finAcross);
+	p.y = height;
+
+	// it follows the river round, so take the heading from the line itself
+	glm::vec3 step = riverPoint(along + 1.0f, finAcross) - p;
+	glm::mat4 m = glm::translate(glm::mat4(1.0f), p);
+	return glm::rotate(m, glm::radians(90.0f) - atan2f(step.x, -step.z), glm::vec3(0.0f, 1.0f, 0.0f));
 }
 
 static glm::mat4 finMatrix() {
-	glm::vec3 p = finStart + finForward * (finSpeed * finTimer);
-	p.y = finRise * sinf(3.14159265f * finTimer / finDuration) - finBackDepth;
-	glm::mat4 m = glm::translate(glm::mat4(1.0f), p);
-	return glm::rotate(m, glm::radians(90.0f) - finHeading, glm::vec3(0.0f, 1.0f, 0.0f));
+	return finBaseMatrix(finRise * sinf(3.14159265f * finEvent.time / finDuration) - finBackDepth);
 }
 
 // The dark patch stays on the surface while the fin rises and sinks through it
-static glm::mat4 finPatchMatrix() {
-	glm::vec3 p = finStart + finForward * (finSpeed * finTimer);
-	p.y = 0.02f;
-	glm::mat4 m = glm::translate(glm::mat4(1.0f), p);
-	return glm::rotate(m, glm::radians(90.0f) - finHeading, glm::vec3(0.0f, 1.0f, 0.0f));
+static glm::mat4 finPatchMatrix()
+{
+	return finBaseMatrix(0.02f);
 }
 
 // The tail fin sits behind the dorsal and sweeps slowly from side to side
@@ -1788,7 +1850,7 @@ static glm::mat4 finTailPatchMatrix() {
 
 // gradually fade out the body's shadow
 static float finFade() {
-	float t = (finTimer - finDuration * 0.75f) / (finDuration * 0.25f);
+	float t = (finEvent.time - finDuration * 0.75f) / (finDuration * 0.25f);
 	return t < 0.0f ? 0.0f : t;
 }
 
@@ -1801,21 +1863,20 @@ static glm::vec3 birdPosition(int i, float t) {
 	// up out of the trees, round over the river, then outwards to the far bank
 	float angle = flockSide * 1.5707963f + flockTurns * 2.0f * 3.14159265f * eased - i * flockSpread;
 	float radius = flockRadius * (1.0f + flockAway * powf(u, 6.0f));
-	float height = flockCanopy + flockLift * (1.0f - powf(1.0f - u, 4.0f))
-		+ flockClimb * powf(u, 5.0f) - flockClimb * powf(u, 5.0f) + i * 0.5f;
+	float height = flockCanopy + flockLift * (1.0f - powf(1.0f - u, 4.0f)) + i * 0.5f;
 
 	return flockCentre + glm::vec3(radius * sinf(angle), height, radius * cosf(angle));
 }
 
 // beak points along +z
 static glm::mat4 birdMatrix(int i) {
-	glm::vec3 p = birdPosition(i, flockTimer);
-	glm::vec3 step = birdPosition(i, flockTimer + 0.05f) - p;
+	glm::vec3 p = birdPosition(i, flockEvent.time);
+	glm::vec3 step = birdPosition(i, flockEvent.time + 0.05f) - p;
 
 	glm::mat4 m = glm::translate(glm::mat4(1.0f), p);
 	m = glm::rotate(m, atan2f(step.x, step.z), glm::vec3(0.0f, 1.0f, 0.0f));
 	m = glm::rotate(m, flockBank, glm::vec3(0.0f, 0.0f, 1.0f));
-	return glm::scale(m, glm::vec3(flockScale));
+	return glm::scale(m, glm::vec3(birdScale));
 }
 
 // start in the trees ahead of the boat
@@ -1824,16 +1885,50 @@ static void startFlock() {
 	flockSide = boatPosition.x > 0.0f ? -1.0f : 1.0f;
 	flockCentre = boatPosition + boatForward() * flockAhead;
 	flockCentre.y = 0.0f;
-	flockTimer = 0.0f;
+	flockEvent.start();
 }
 
-static void moveFlock(float deltaTime) {
-	if (flockTimer < 0.0f)
-		return;
+static float randomBetween(float low, float high) {
+	return low + (rand() % 1000) / 1000.0f * (high - low);
+}
 
-	flockTimer += deltaTime;
-	if (flockTimer > flockDuration)
-		flockTimer = -1.0f;
+// birds fly overhead at random intervals, straight path no banks
+static void startFlyover() {
+	flyoverCount = 2 + rand() % (flyoverMax - 1);
+
+	float height = randomBetween(flyoverLow, flyoverHigh);
+	float ahead = (height - 1.1f) / tanf(flyoverElevation);
+	float angle = boatHeading + 1.5707963f + randomBetween(-0.9f, 0.9f)
+		+ (rand() % 2) * 3.14159265f;
+	glm::vec3 along(sinf(angle), 0.0f, cosf(angle));
+	glm::vec3 across(-along.z, 0.0f, along.x);
+
+	flyoverStep = along * flyoverSpeed;
+	flyoverOffset = across * flyoverGap - along * (flyoverGap * 0.7f);
+	flyoverStart = boatPosition + boatForward() * ahead
+		- along * (flyoverSpeed * flyoverDuration * 0.5f)
+		+ glm::vec3(0.0f, height, 0.0f);
+	flyoverEvent.start();
+}
+
+static void moveFlyover(float deltaTime) {
+	if (flyoverEvent.advance(deltaTime, flyoverDuration))
+		flyoverEvent.wait = randomBetween(flyoverGapMin, flyoverGapMax);
+
+	if (!flyoverEvent.running()) {
+		flyoverEvent.wait -= deltaTime;
+		if (flyoverEvent.wait <= 0.0f)
+			startFlyover();
+	}
+}
+
+static glm::mat4 flyoverMatrix(int i) {
+	glm::vec3 p = flyoverStart + flyoverStep * flyoverEvent.time + flyoverOffset * (float)i;
+
+	glm::mat4 m = glm::translate(glm::mat4(1.0f), p);
+	m = glm::rotate(m, atan2f(flyoverStep.x, flyoverStep.z), glm::vec3(0.0f, 1.0f, 0.0f));
+	// half again as big, otherwise they are a few pixels at that distance
+	return glm::scale(m, glm::vec3(birdScale * 1.5f));
 }
 
 // One model drawn several times
@@ -1847,20 +1942,34 @@ struct Flock {
 
 	void render(glm::mat4 cameraMatrix) {
 		glDisable(GL_CULL_FACE);
-		for (int i = 0; i < flockCount; i++) {
-			bird.update(flockTimer + i * flockFlapOffset);
-			bird.render(cameraMatrix, birdMatrix(i));
-		}
+		if (flockEvent.running())
+			for (int i = 0; i < flockCount; i++) {
+				bird.update(flockEvent.time + i * flockFlapOffset);
+				bird.render(cameraMatrix, birdMatrix(i));
+			}
+
+		if (flyoverEvent.running())
+			for (int i = 0; i < flyoverCount; i++) {
+				bird.update(flyoverEvent.time + i * flockFlapOffset);
+				bird.render(cameraMatrix, flyoverMatrix(i));
+			}
 
 		glEnable(GL_CULL_FACE);
 	}
 
 	void renderDepth(glm::mat4 lightMatrix) {
 		glDisable(GL_CULL_FACE);
-		for (int i = 0; i < flockCount; i++) {
-			bird.update(flockTimer + i * flockFlapOffset);
-			bird.renderDepth(lightMatrix, birdMatrix(i));
-		}
+		if (flockEvent.running())
+			for (int i = 0; i < flockCount; i++) {
+				bird.update(flockEvent.time + i * flockFlapOffset);
+				bird.renderDepth(lightMatrix, birdMatrix(i));
+			}
+
+		if (flyoverEvent.running())
+			for (int i = 0; i < flyoverCount; i++) {
+				bird.update(flyoverEvent.time + i * flockFlapOffset);
+				bird.renderDepth(lightMatrix, flyoverMatrix(i));
+			}
 
 		glEnable(GL_CULL_FACE);
 	}
@@ -1996,8 +2105,9 @@ int main(void)
 		lastTime = currentTime;
 
 		moveBoat(deltaTime);
-		moveFin(deltaTime);
-		moveFlock(deltaTime);
+		finEvent.advance(deltaTime, finDuration);
+		flockEvent.advance(deltaTime, flockDuration);
+		moveFlyover(deltaTime);
 		jungle.flow(deltaTime);
 
 		// the sun stays above the boat, so the river is lit the same wherever we are
@@ -2005,7 +2115,7 @@ int main(void)
 
 		// the camera sits in the boat, looking ahead
 		glm::vec3 forward = boatForward();
-		eye_center = boatPosition + glm::vec3(0.0f, 1.1f, 0.0f) - forward * 2.0f;
+		eye_center = boatPosition + glm::vec3(0.0f, 1.1f, 0.0f) - forward * 1.0f;
 
 		float lookHeading = boatHeading + lookYaw;
 		glm::vec3 look(sinf(lookHeading) * cosf(lookPitch),
@@ -2028,10 +2138,9 @@ int main(void)
 		boat.renderDepth(lightVP, boatMatrix());
 		oarLeft.renderDepth(lightVP, oarMatrix(oarPivotLeft, 1.0f));
 		oarRight.renderDepth(lightVP, oarMatrix(oarPivotRight, -1.0f));
-		if (finTimer >= 0.0f)
+		if (finEvent.running())
 			fin.renderDepth(lightVP, finMatrix(), finTailMatrix());
-		if (flockTimer >= 0.0f)
-			flock.renderDepth(lightVP);
+		flock.renderDepth(lightVP);
 
 		glDisable(GL_POLYGON_OFFSET_FILL);
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -2043,10 +2152,9 @@ int main(void)
 		boat.render(vp, boatMatrix());
 		oarLeft.render(vp, oarMatrix(oarPivotLeft, 1.0f));
 		oarRight.render(vp, oarMatrix(oarPivotRight, -1.0f));
-		if (finTimer >= 0.0f)
+		if (finEvent.running())
 			fin.render(vp, finMatrix(), finTailMatrix(), finPatchMatrix(), finTailPatchMatrix(), finFade());
-		if (flockTimer >= 0.0f)
-			flock.render(vp);
+		flock.render(vp);
 
 		// FPS tracking
 		// Count number of frames over a few seconds and take average

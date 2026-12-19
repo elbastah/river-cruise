@@ -15,7 +15,7 @@ uniform float shadowed;
 
 const float pi = 3.14159265359;
 const float exposure = 500;
-const float ambient = 0.2;
+const float ambient = 0.08;
 
 void main()
 {
@@ -33,7 +33,7 @@ void main()
     	if (!gl_FrontFacing)
     		n = -n;
     float sun = max(0.0, dot(n, normalize(r)));
-    
+
     // is anything standing between this point and the sun
     float shadow = 1.0;
     if (shadowed > 0.5)
@@ -50,7 +50,7 @@ void main()
                 for (int x = -1; x <= 1; x++)
                 {
                     float existingDepth = texture(shadowMap, depth.xy + vec2(x, y) * step).r;
-                    sum += (depth.z >= existingDepth + 2e-3) ? 0.2 : 1.0;
+                                        sum += (depth.z >= existingDepth + 2e-3) ? 0.07 : 1.0;
                 }
             shadow = sum / 9.0;
         }
