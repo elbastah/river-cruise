@@ -87,7 +87,7 @@ static float boatTurnRate = 0.0f;
 // rowing, key press triggers impulse, drag slows the boat again
 static const float rowImpulse = 0.9f;
 static const float turnImpulse = 0.35f;
-static const float maxSpeed = 5.0f;
+static const float maxSpeed = 6.5f;
 static const float drag = 0.8f;
 static const float turnDrag = 2.5f;
 static const float maxTurnRate = 1.0f;
@@ -135,6 +135,21 @@ static const float finTailRate = 3.2f;
 static Event finEvent = { -1.0f, 0.0f };
 static float finAlong = 0.0f;			// how far along the river it started
 static float finAcross = 0.0f;			// and how far off the centre line
+
+// scorpion and frog, key triggered
+static const float crossDuration = 22.0f;
+static const float crossNear = 70.0f;		// how far ahead it happens
+static const float crossFrom = 4.5f;		// sets off from the sand, this far across
+static const float crossStrike = 0.76f;		// how far across the sting lands
+static const float crossBob = 0.05f;		// swimming motion, in frog lengths
+static const float frogRide = -0.11f;		// how deep it floats: its legs reach up to 0.089
+static const float scorpionSting = 9.5f;	// seconds into the scorpion's own 13.3 s clip
+static const float frogScale = 0.5f;
+static const float scorpionScale = 0.1f;
+
+static Event crossEvent = { -1.0f, 0.0f };
+static float crossAlong = 0.0f;
+static float crossSide = 1.0f;			// which bank they set off from
 
 // A flock, on a key press: it bursts out of the canopy ahead, spirals up over
 // the river and climbs away
@@ -727,6 +742,16 @@ struct Model {
 			if (node.scale.size() == 3)
 				scale[n] = glm::vec3(node.scale[0], node.scale[1], node.scale[2]);
 		}
+
+		// One clock for whole clip
+		float duration = 0.0f;
+		for (size_t s = 0; s < animationObject.samplers.size(); s++)
+			if (!animationObject.samplers[s].input.empty()
+				&& animationObject.samplers[s].input.back() > duration)
+				duration = animationObject.samplers[s].input.back();
+
+		float animationTime = duration > 0.0f ? fmod(time, duration) : 0.0f;
+
 		for (size_t c = 0; c < anim.channels.size(); c++) {
 			const tinygltf::AnimationChannel &channel = anim.channels[c];
 			const tinygltf::AnimationSampler &sampler = anim.samplers[channel.sampler];
@@ -735,14 +760,14 @@ struct Model {
 			const tinygltf::BufferView &outputBufferView = model.bufferViews[outputAccessor.bufferView];
 			const tinygltf::Buffer &outputBuffer = model.buffers[outputBufferView.buffer];
 
-			// loop the animation, then find the pair of keys we are between
 			const std::vector<float> &times = animationObject.samplers[channel.sampler].input;
 			int keyframeIndex = 0;
 			int nextIndex = 0;
 			float t = 0.0f;
 
-			if (times.size() > 1) {
-				float animationTime = fmod(time, times.back());
+			if (animationTime >= times.back()) {
+				keyframeIndex = nextIndex = (int)times.size() - 1;
+			} else if (animationTime > times.front()) {
 				keyframeIndex = findKeyframeIndex(times, animationTime);
 				nextIndex = keyframeIndex + 1;
 				t = (animationTime - times[keyframeIndex]) / (times[nextIndex] - times[keyframeIndex]);
@@ -2164,6 +2189,70 @@ static void startFin() {
 	finEvent.start();
 }
 
+// inside of next bend where the bank cuts line of sight
+static void placeCross() {
+	float base = riverPlace(boatPosition).x + crossNear;
+	crossSide = 1.0f;
+	crossAlong = base;
+
+	for (float ahead = 0.0f; ahead <= 100.0f; ahead += 25.0f) {
+		float along = base + ahead;
+		int bend = segmentBend(riverSegment
+			+ (int)((along - riverOffset) / (segmentSteps * riverStepLength)));
+		if (bend != 0) {
+			crossSide = (float)bend;
+			crossAlong = along;
+			return;
+		}
+	}
+}
+
+static float crossRate() {
+	return scorpionSting / (crossStrike * crossDuration);
+}
+
+// frog bobs, scorpion attached to back
+static glm::mat4 crossBaseMatrix() {
+	float u = crossEvent.time / crossDuration;
+
+	// riverPoint's across axis
+	glm::vec3 right = riverPoint(crossAlong, 1.0f) - riverPoint(crossAlong, 0.0f);
+	// off the inside bank of the bend, and across to just short of the far one
+	float across = crossSide * (crossFrom + (0.8f - riverHalfWidth - crossFrom) * u);
+	glm::vec3 p = riverPoint(crossAlong, across);
+
+	// 0.519 is how far the frog's  feet sit below its origin.
+	float onLand = groundHeight(across) / bankHeight;
+	p.y = groundHeight(across)
+		+ frogScale * (frogRide + onLand * (0.519f - frogRide))
+		+ crossBob * frogScale * (1.0f - onLand) * sinf(crossEvent.time * 2.2f);
+
+	// and goes under for good once it has been stung
+	if (u > crossStrike)
+		p.y -= 1.4f * frogScale * powf((u - crossStrike) / (1.0f - crossStrike), 2.0f);
+
+	glm::mat4 m = glm::translate(glm::mat4(1.0f), p);
+	return glm::rotate(m, atan2f(-crossSide * right.x, -crossSide * right.z)
+		+ 0.07f * sinf(crossEvent.time * 2.2f), glm::vec3(0.0f, 1.0f, 0.0f));
+}
+
+static glm::mat4 frogMatrix() {
+	return glm::scale(crossBaseMatrix(), glm::vec3(frogScale));
+}
+
+static glm::mat4 scorpionMatrix() {
+	glm::mat4 m = glm::translate(crossBaseMatrix(), glm::vec3(0.0f,
+		0.42f * frogScale + 0.21f * scorpionScale, -0.25f * frogScale));
+	m = glm::rotate(m, 1.5707963f, glm::vec3(0.0f, 1.0f, 0.0f));
+	m = glm::rotate(m, -1.5707963f, glm::vec3(1.0f, 0.0f, 0.0f));
+	return glm::scale(m, glm::vec3(scorpionScale));
+}
+
+static void startCross() {
+	placeCross();
+	crossEvent.start();
+}
+
 static float finTailAngle() {
 	return finTailSway * sinf(finTailRate * finEvent.time);
 }
@@ -2446,6 +2535,11 @@ int main(void)
 
 	Flock flock;
 	flock.initialize();
+
+	Model frog, scorpion;
+	frog.initialize("../river_cruise/model/frog/frog.gltf");
+	scorpion.initialize("../river_cruise/model/scorpion/scorpion.gltf");
+
 	// Camera setup
 	glm::mat4 viewMatrix, projectionMatrix;
 	// sun's camera
@@ -2473,6 +2567,7 @@ int main(void)
 			// jungle.rebuild();
 		finEvent.advance(deltaTime, finDuration);
 		flockEvent.advance(deltaTime, flockDuration);
+		crossEvent.advance(deltaTime, crossDuration);
 		moveFlyover(deltaTime);
 		// jungle.flow(deltaTime);
 		desert.flow(deltaTime);
@@ -2513,6 +2608,11 @@ int main(void)
 		oarRight.renderDepth(lightVP, oarMatrix(oarPivotRight, -1.0f));
 		if (finEvent.running())
 			fin.renderDepth(lightVP, finMatrix(), finTailMatrix());
+		if (crossEvent.running()) {
+			frog.renderDepth(lightVP, frogMatrix());
+			scorpion.update(crossEvent.time * crossRate(), 0);
+			scorpion.renderDepth(lightVP, scorpionMatrix());
+		}
 		flock.renderDepth(lightVP);
 
 		glDisable(GL_POLYGON_OFFSET_FILL);
@@ -2528,6 +2628,11 @@ int main(void)
 		oarRight.render(vp, oarMatrix(oarPivotRight, -1.0f));
 		if (finEvent.running())
 			fin.render(vp, finMatrix(), finTailMatrix(), finPatchMatrix(), finTailPatchMatrix(), finFade());
+		if (crossEvent.running()) {
+			frog.render(vp, frogMatrix());
+			scorpion.update(crossEvent.time * crossRate(), 0);
+			scorpion.render(vp, scorpionMatrix());
+		}
 		flock.render(vp);
 
 		// FPS tracking
@@ -2561,6 +2666,9 @@ int main(void)
 	oarRight.cleanup();
 	fin.cleanup();
 	flock.cleanup();
+	frog.cleanup();
+	scorpion.cleanup();
+
 	glDeleteFramebuffers(1, &depthFBO);
 	glDeleteTextures(1, &depthTexture);
 	glDeleteProgram(depthProgramID);
@@ -2625,6 +2733,9 @@ static void key_callback(GLFWwindow *window, int key, int scancode, int action, 
 
 	if (key == GLFW_KEY_F && action == GLFW_PRESS)
 		startFin();
+
+	if (key == GLFW_KEY_G && action == GLFW_PRESS)
+		startCross();
 
 	if (key == GLFW_KEY_R && action == GLFW_PRESS)
 	{
