@@ -3,10 +3,12 @@
 in vec2 uv;
 
 uniform sampler2D sceneTexture;
+uniform sampler2D bloomTexture;
 
 out vec3 finalColor;
 
 void main()
 {
-	finalColor = texture(sceneTexture, uv).rgb;
+	// glow added on top
+	finalColor = texture(sceneTexture, uv).rgb + texture(bloomTexture, uv).rgb;
 }

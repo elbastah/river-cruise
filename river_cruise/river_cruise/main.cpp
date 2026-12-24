@@ -2625,6 +2625,17 @@ struct Screen {
 
 	GLuint programID;
 	GLuint colourSamplerID;
+	GLuint bloomSamplerID;
+
+	GLuint bloomFBO[2];
+	GLuint bloomTexture[2];
+	int bloomWidth;
+	int bloomHeight;
+	GLuint brightProgramID;
+	GLuint blurProgramID;
+	GLuint brightSceneID;
+	GLuint blurSourceID;
+	GLuint blurDirectionID;
 
 	void initialize() {
 		glGenTextures(1, &colour);
@@ -2684,6 +2695,42 @@ struct Screen {
 			return;
 		}
 		colourSamplerID = glGetUniformLocation(programID, "sceneTexture");
+		bloomSamplerID = glGetUniformLocation(programID, "bloomTexture");
+
+		// half across and down
+		bloomWidth = framebufferWidth / 2;
+		bloomHeight = framebufferHeight / 2;
+
+		glGenTextures(2, bloomTexture);
+		glGenFramebuffers(2, bloomFBO);
+		for (int i = 0; i < 2; i++)
+		{
+			glBindTexture(GL_TEXTURE_2D, bloomTexture[i]);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, bloomWidth, bloomHeight,
+				0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+			glBindFramebuffer(GL_FRAMEBUFFER, bloomFBO[i]);
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, bloomTexture[i], 0);
+			if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+				std::cerr << "Bloom framebuffer " << i << " is not complete." << std::endl;
+		}
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+		// share the quad's vertex shader
+		brightProgramID = LoadShadersFromFile("../river_cruise/shader/post.vert", "../river_cruise/shader/bright.frag");
+		blurProgramID = LoadShadersFromFile("../river_cruise/shader/post.vert", "../river_cruise/shader/blur.frag");
+		if (brightProgramID == 0 || blurProgramID == 0)
+		{
+			std::cerr << "Failed to load bloom shaders." << std::endl;
+			return;
+		}
+		brightSceneID = glGetUniformLocation(brightProgramID, "sceneTexture");
+		blurSourceID = glGetUniformLocation(blurProgramID, "sourceTexture");
+		blurDirectionID = glGetUniformLocation(blurProgramID, "direction");
 	}
 
 	void bind() {
@@ -2692,13 +2739,7 @@ struct Screen {
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 	}
 
-	void draw() {
-		glBindFramebuffer(GL_FRAMEBUFFER, 0);
-		glViewport(0, 0, framebufferWidth, framebufferHeight);
-		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-		glDisable(GL_DEPTH_TEST);
-		glUseProgram(programID);
+	void drawQuad() {
 		glBindVertexArray(vertexArrayID);
 
 		glEnableVertexAttribArray(0);
@@ -2709,15 +2750,61 @@ struct Screen {
 		glBindBuffer(GL_ARRAY_BUFFER, uvBufferID);
 		glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, 0);
 
-		glActiveTexture(GL_TEXTURE0);
-		glBindTexture(GL_TEXTURE_2D, colour);
-		glUniform1i(colourSamplerID, 0);
-
 		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
 		glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
 
 		glDisableVertexAttribArray(0);
 		glDisableVertexAttribArray(1);
+	}
+
+	void bloom() {
+		glDisable(GL_DEPTH_TEST);
+		glViewport(0, 0, bloomWidth, bloomHeight);
+
+		glBindFramebuffer(GL_FRAMEBUFFER, bloomFBO[0]);
+		glUseProgram(brightProgramID);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, colour);
+		glUniform1i(brightSceneID, 0);
+		drawQuad();
+
+		for (int pass = 0; pass < 2; pass++)
+		{
+			glBindFramebuffer(GL_FRAMEBUFFER, bloomFBO[1 - pass]);
+			glUseProgram(blurProgramID);
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, bloomTexture[pass]);
+			glUniform1i(blurSourceID, 0);
+			// one texel across on the first pass, one texel down on the second
+			glUniform2f(blurDirectionID,
+				pass == 0 ? 1.0f / bloomWidth : 0.0f,
+				pass == 0 ? 0.0f : 1.0f / bloomHeight);
+			drawQuad();
+		}
+
+		glEnable(GL_DEPTH_TEST);
+	}
+
+	void draw() {
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		glViewport(0, 0, framebufferWidth, framebufferHeight);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+		glDisable(GL_DEPTH_TEST);
+		glUseProgram(programID);
+
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, colour);
+		glUniform1i(colourSamplerID, 0);
+
+		//second blur
+		glActiveTexture(GL_TEXTURE1);
+		glBindTexture(GL_TEXTURE_2D, bloomTexture[0]);
+		glUniform1i(bloomSamplerID, 1);
+
+		drawQuad();
+
+		glActiveTexture(GL_TEXTURE0);
 		glEnable(GL_DEPTH_TEST);
 	}
 
@@ -2729,6 +2816,10 @@ struct Screen {
 		glDeleteBuffers(1, &vertexBufferID);
 		glDeleteBuffers(1, &uvBufferID);
 		glDeleteBuffers(1, &indexBufferID);
+		glDeleteTextures(2, bloomTexture);
+		glDeleteFramebuffers(2, bloomFBO);
+		glDeleteProgram(brightProgramID);
+		glDeleteProgram(blurProgramID);
 		glDeleteProgram(programID);
 	}
 };
@@ -2938,6 +3029,7 @@ int main(void)
 		flock.render(vp);
 
 		// pass 3
+		screen.bloom();
 		screen.draw();
 
 		// FPS tracking
