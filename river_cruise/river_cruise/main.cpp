@@ -208,6 +208,20 @@ static const float textureTileLength = 8.0f;	// metres of river per texture tile
 static std::vector<glm::vec3> riverCentre;		// a point on the centre line
 static std::vector<glm::vec3> riverRight;		// across the river, to the right
 
+// river forks
+static const int forkFirst = 1000000;		// TODO: temporarily placed ahead until bug fixed
+static const int forkEvery = 7;
+static const int forkSteps = 8;			// how long the branch takes to peel away
+static const float forkRadius = 110.0f;
+static const float forkChoose = 50.0f;		// metres past the split before the channels part
+static const float forkCommit = 90.0f;		// and by here the boat has picked one
+static std::vector<glm::vec3> branchCentre;
+static std::vector<glm::vec3> branchRight;
+static int forkStep = -1;			// where it leaves riverCentre, -1 for no fork
+static glm::vec3 branchEnd(0.0f, 0.0f, 0.0f);
+static float branchHeading = 0.0f;
+static float branchSide = 1.0f;
+
 // The banks
 static const float bankSlopeWidth = 2.0f;	// how far the slope reaches back from the water
 static const float bankHeight = 0.6f;		// how far the ground sits above the water
@@ -225,10 +239,23 @@ static const float duneFarHeight = 105.0f;
 static const float duneFarTile = 360.0f;
 static const float bankGroundWidth = 63.0f;	// how far the flat ground reaches back
 
+static bool segmentFork(int index) {
+	return index >= forkFirst && (index - forkFirst) % forkEvery == 0;
+}
+
+static void closeFork() {
+	branchCentre.clear();
+	branchRight.clear();
+	forkStep = -1;
+}
+
 // Which way a segment turns
 static int segmentBend(int index) {
 	if (index < 2)
 		return 0;			// start on a straight
+
+	if (segmentFork(index))
+		return 0;
 
 	int h = (index * 1103515245 + 12345) >> 16 & 0x7fff;
 	if (h % 10 < 3)
@@ -240,6 +267,15 @@ static int segmentBend(int index) {
 static void appendSegment(int index) {
 	float curve = segmentBend(index) * (riverStepLength / bendRadius);
 
+	// The other way opens and grows step for step with the river, so the
+	// two stay the same length and one can be swapped in for the other.
+	if (branchCentre.empty() && segmentFork(index)) {
+		forkStep = (int)riverCentre.size() - 1;
+		branchEnd = riverEnd;
+		branchHeading = riverEndHeading;
+		branchSide = (index % 4 < 2) ? 1.0f : -1.0f;
+	}
+
 	for (int i = 0; i < segmentSteps; i++) {
 		riverEndHeading += curve;
 		glm::vec3 forward(sinf(riverEndHeading), 0.0f, -cosf(riverEndHeading));
@@ -247,6 +283,18 @@ static void appendSegment(int index) {
 
 		riverCentre.push_back(riverEnd);
 		riverRight.push_back(glm::vec3(-forward.z, 0.0f, forward.x));
+
+		if (forkStep < 0)
+			continue;
+
+		branchHeading += ((int)branchCentre.size() < forkSteps)
+			? branchSide * (riverStepLength / forkRadius) : curve;
+
+		glm::vec3 away(sinf(branchHeading), 0.0f, -cosf(branchHeading));
+		branchEnd += away * riverStepLength;
+
+		branchCentre.push_back(branchEnd);
+		branchRight.push_back(glm::vec3(-away.z, 0.0f, away.x));
 	}
 }
 
@@ -308,9 +356,47 @@ static bool rollRiver() {
 	riverCentre.erase(riverCentre.begin(), riverCentre.begin() + segmentSteps);
 	riverRight.erase(riverRight.begin(), riverRight.begin() + segmentSteps);
 
+	if (!branchCentre.empty()) {
+		forkStep -= segmentSteps;
+		if (forkStep < 0)		// the split has gone past, river keeps its own way
+			closeFork();
+	}
+
 	riverOffset += segmentSteps * riverStepLength;
 	riverSegment++;
 	appendSegment(riverSegment + segmentCount - 1);
+	return true;
+}
+
+// Which way the boat went
+static bool checkFork() {
+	if (branchCentre.empty())
+		return false;
+
+	float past = riverPlace(boatPosition).x - (riverOffset + forkStep * riverStepLength);
+	if (past < forkChoose)
+		return false;
+
+	float nearest = glm::length(boatPosition - branchCentre[0]);
+	for (size_t i = 1; i < branchCentre.size(); i++) {
+		float d = glm::length(boatPosition - branchCentre[i]);
+		if (d < nearest)
+			nearest = d;
+	}
+
+	if (nearest < riverHalfWidth) {
+		// it took the branch, so that becomes the river from the split onwards
+		riverCentre.resize(forkStep + 1);
+		riverRight.resize(forkStep + 1);
+		riverCentre.insert(riverCentre.end(), branchCentre.begin(), branchCentre.end());
+		riverRight.insert(riverRight.end(), branchRight.begin(), branchRight.end());
+		riverEnd = riverCentre.back();
+		riverEndHeading = branchHeading;
+	} else if (past < forkCommit) {
+		return false;
+	}
+
+	closeFork();
 	return true;
 }
 
@@ -554,6 +640,7 @@ struct Model {
 	GLuint shadowMapID;
 	GLuint uvScrollID;
 	GLuint shadowedID;
+	GLuint glossyID;
 	GLuint hazeRangeID;
 	GLuint hazeColourID;
 	GLuint textureSamplerID;
@@ -857,6 +944,7 @@ struct Model {
 		lightIntensityID = glGetUniformLocation(programID, "lightIntensity");
 		uvScrollID = glGetUniformLocation(programID, "uvScroll");
 		shadowedID = glGetUniformLocation(programID, "shadowed");
+		glossyID = glGetUniformLocation(programID, "glossy");
 		hazeRangeID = glGetUniformLocation(programID, "hazeRange");
 		hazeColourID = glGetUniformLocation(programID, "hazeColour");
 		lightMatrixID = glGetUniformLocation(programID, "lightVP");
@@ -1102,6 +1190,7 @@ struct Model {
 		// Only the water slides its texture
 		glUniform1f(uvScrollID, 0.0f);
 		glUniform1f(shadowedID, 1.0f);
+		glUniform1f(glossyID, 0.0f);
 		glUniform2fv(hazeRangeID, 1, &hazeRange[0]);
 		glUniform3fv(hazeColourID, 1, &hazeColour[0]);
 
@@ -1166,6 +1255,8 @@ struct Strip {
 	GLuint lightIntensityID;
 	GLuint uvScrollID;
 	GLuint shadowedID;
+	GLuint glossyID;
+	GLuint cameraPositionID;
 	GLuint hazeRangeID;
 	GLuint hazeColourID;
 	GLuint textureSamplerID;
@@ -1176,6 +1267,7 @@ struct Strip {
 	float tileLength;	// metres of river per repeat of the texture
 	float uvScroll = 0.0f;	// how far the texture has slid, only for the water
 	float shadowed;		// 0 for the backdrop, which takes no shadows
+	float glossy;		// specular reflectance, 0 on everything but the water
 
 	void begin(float tile) {
 		vertex_buffer_data.clear();
@@ -1185,18 +1277,20 @@ struct Strip {
 
 		tileLength = tile;
 		shadowed = 1.0f;
+		glossy = 0.0f;
 	}
 
-	void addLane(float offsetA, float heightA, float offsetB, float heightB) {
+	void addLane(const std::vector<glm::vec3> &centre, const std::vector<glm::vec3> &right,
+		float baseAlong, float offsetA, float heightA, float offsetB, float heightB) {
 		int base = (int)(vertex_buffer_data.size() / 3);
 
 		float dx = offsetB - offsetA;
 		float dh = heightB - heightA;
 
-		for (int i = 0; i <= riverSteps; i++) {
-			glm::vec3 c = riverCentre[i];
-			glm::vec3 r = riverRight[i];
-			float v = (riverOffset + i * riverStepLength) / tileLength;
+		for (size_t i = 0; i < centre.size(); i++) {
+			glm::vec3 c = centre[i];
+			glm::vec3 r = right[i];
+			float v = (baseAlong + i * riverStepLength) / tileLength;
 
 			// Across the lane the surface runs (dx, dh), so its normal is (-dh, dx)
 			glm::vec3 n = glm::normalize(r * -dh + glm::vec3(0.0f, dx, 0.0f));
@@ -1223,13 +1317,14 @@ struct Strip {
 	}
 
 	// A wall standing along one bank, facing the river
-	void addWall(float side, float across, float footHeight, float height) {
+	void addWall(const std::vector<glm::vec3> &centre, const std::vector<glm::vec3> &right,
+	float baseAlong, float side, float across, float footHeight, float height) {
 		int base = (int)(vertex_buffer_data.size() / 3);
 
-		for (int i = 0; i <= riverSteps; i++) {
-			glm::vec3 c = riverCentre[i];
-			glm::vec3 r = riverRight[i];
-			float u = (riverOffset + i * riverStepLength) / tileLength;
+		for (size_t i = 0; i < centre.size(); i++) {
+			glm::vec3 c = centre[i];
+			glm::vec3 r = right[i];
+			float u = (baseAlong + i * riverStepLength) / tileLength;
 
 			glm::vec3 foot = c + r * (side * across) + glm::vec3(0.0f, footHeight, 0.0f);
 
@@ -1316,6 +1411,8 @@ struct Strip {
 		lightIntensityID = glGetUniformLocation(programID, "lightIntensity");
 		uvScrollID = glGetUniformLocation(programID, "uvScroll");
 		shadowedID = glGetUniformLocation(programID, "shadowed");
+		glossyID = glGetUniformLocation(programID, "glossy");
+		cameraPositionID = glGetUniformLocation(programID, "cameraPosition");
 		hazeRangeID = glGetUniformLocation(programID, "hazeRange");
 		hazeColourID = glGetUniformLocation(programID, "hazeColour");
 		lightMatrixID = glGetUniformLocation(programID, "lightVP");
@@ -1350,6 +1447,8 @@ struct Strip {
 		glUniform3fv(lightIntensityID, 1, &lightIntensity[0]);
 		glUniform1f(uvScrollID, uvScroll);
 		glUniform1f(shadowedID, shadowed);
+		glUniform1f(glossyID, glossy);
+		glUniform3fv(cameraPositionID, 1, &eye_center[0]);
 		glUniform2fv(hazeRangeID, 1, &hazeRange[0]);
 		glUniform3fv(hazeColourID, 1, &hazeColour[0]);
 
@@ -1395,6 +1494,8 @@ struct Landscape {
 	// The ribbon of the river and its banks + variable ground and background
 	Strip water;
 	Strip bank;
+	Strip branchWater;		// the other way at a fork
+	Strip branchBank;
 
 	struct Backdrop {
 		Strip strip;
@@ -1420,32 +1521,47 @@ struct Landscape {
 
 		water.upload("../river_cruise/texture/water.png");
 		bank.upload(groundTexture);
+		branchWater.upload("../river_cruise/texture/water.png");
+		branchBank.upload(groundTexture);
 		for (int i = 0; i < walls; i++)
 			wall[i].strip.upload(wall[i].texture);
 	}
 
 	void buildLanes() {
-		water.begin(textureTileLength);
-		water.addLane(-riverHalfWidth, 0.0f, riverHalfWidth, 0.0f);
-
-		// ground, slope, slope, ground. Each lane is listed with its lower-x
-		// side first, so the triangles all wind the same way and face up.
 		float edge = riverHalfWidth;
 		float top = riverHalfWidth + bankSlopeWidth;
 		float out = top + bankGroundWidth;
 
+		water.begin(textureTileLength);
+		water.glossy = 0.8f;	// specular reflectance, rho_s
+		water.addLane(riverCentre, riverRight, riverOffset, -edge, 0.0f, edge, 0.0f);
+
+		// ground, slope, slope, ground
 		bank.begin(textureTileLength);
-		bank.addLane(-out, bankHeight, -top, bankHeight);
-		bank.addLane(-top, bankHeight, -edge, 0.0f);
-		bank.addLane(edge, 0.0f, top, bankHeight);
-		bank.addLane(top, bankHeight, out, bankHeight);
+		bank.addLane(riverCentre, riverRight, riverOffset, -out, bankHeight, -top, bankHeight);
+		bank.addLane(riverCentre, riverRight, riverOffset, -top, bankHeight, -edge, 0.0f);
+		bank.addLane(riverCentre, riverRight, riverOffset, edge, 0.0f, top, bankHeight);
+		bank.addLane(riverCentre, riverRight, riverOffset, top, bankHeight, out, bankHeight);
+
+		// The other way at a fork, on its own line. Its water sits a bit higher
+		float branchAlong = riverOffset + (forkStep + 1) * riverStepLength;
+		branchWater.begin(textureTileLength);
+		branchBank.begin(textureTileLength);
+		if (!branchCentre.empty()) {
+			branchWater.glossy = water.glossy;
+			branchWater.addLane(branchCentre, branchRight, branchAlong, -edge, 0.01f, edge, 0.01f);
+			branchBank.addLane(branchCentre, branchRight, branchAlong, -out, bankHeight, -top, bankHeight);
+			branchBank.addLane(branchCentre, branchRight, branchAlong, -top, bankHeight, -edge, 0.0f);
+			branchBank.addLane(branchCentre, branchRight, branchAlong, edge, 0.0f, top, bankHeight);
+			branchBank.addLane(branchCentre, branchRight, branchAlong, top, bankHeight, out, bankHeight);
+		}
 
 		for (int i = 0; i < walls; i++) {
 			wall[i].strip.begin(wall[i].tile);
 			// don't put shadows on a painted backdrop
 			wall[i].strip.shadowed = 0.0f;
-			wall[i].strip.addWall(-1.0f, wall[i].across, bankHeight, wall[i].height);
-			wall[i].strip.addWall(1.0f, wall[i].across, bankHeight, wall[i].height);
+			wall[i].strip.addWall(riverCentre, riverRight, riverOffset, -1.0f, wall[i].across, bankHeight, wall[i].height);
+			wall[i].strip.addWall(riverCentre, riverRight, riverOffset, 1.0f, wall[i].across, bankHeight, wall[i].height);
 		}
 	}
 
@@ -1453,6 +1569,8 @@ struct Landscape {
 		buildLanes();
 		water.uploadGeometry();
 		bank.uploadGeometry();
+		branchWater.uploadGeometry();
+		branchBank.uploadGeometry();
 		for (int i = 0; i < walls; i++)
 			wall[i].strip.uploadGeometry();
 	}
@@ -1465,6 +1583,11 @@ struct Landscape {
 	void renderGround(glm::mat4 cameraMatrix) {
 		water.render(cameraMatrix);
 		bank.render(cameraMatrix);
+		// the way not taken, while the fork is open
+		if (!branchCentre.empty()) {
+			branchWater.render(cameraMatrix);
+			branchBank.render(cameraMatrix);
+		}
 	}
 
 	void renderBackdrop(glm::mat4 cameraMatrix) {
@@ -1475,6 +1598,8 @@ struct Landscape {
 	void cleanup() {
 		water.cleanup();
 		bank.cleanup();
+		branchWater.cleanup();
+		branchBank.cleanup();
 		for (int i = 0; i < walls; i++)
 			wall[i].strip.cleanup();
 	}
@@ -1883,6 +2008,59 @@ struct Desert
 	}
 };
 
+static bool inDesert = false;
+static bool sceneChanged = false;	// the setting was switched, so the ground must be rebuilt
+
+struct Scenery {
+	Jungle jungle;
+	Desert desert;
+
+	void initialize() {
+		jungle.initialize();
+		desert.initialize();
+	}
+
+	void applyAir() {
+		if (inDesert)
+			desert.applyAir();
+		else
+			jungle.applyAir();
+	}
+
+	void rebuild() {
+		if (inDesert)
+			desert.rebuild();
+		else
+			jungle.rebuild();
+	}
+
+	void flow(float deltaTime) {
+		if (inDesert)
+			desert.flow(deltaTime);
+		else
+			jungle.flow(deltaTime);
+	}
+
+	void render(glm::mat4 cameraMatrix) {
+		if (inDesert)
+			desert.render(cameraMatrix);
+		else
+			jungle.render(cameraMatrix);
+	}
+
+	void renderDepth(glm::mat4 lightMatrix) {
+		if (inDesert)
+			desert.renderDepth(lightMatrix);
+		else
+			jungle.renderDepth(lightMatrix);
+	}
+
+	void cleanup() {
+		jungle.cleanup();
+		desert.cleanup();
+	}
+};
+
 // shark
 struct Fin {
 	std::vector<GLfloat> vertex_buffer_data;
@@ -1910,6 +2088,7 @@ struct Fin {
 	GLuint lightIntensityID;
 	GLuint uvScrollID;
 	GLuint shadowedID;
+	GLuint glossyID;
 	GLuint lightMatrixID;
 	GLuint shadowMapID;
 	GLuint textureSamplerID;
@@ -2034,6 +2213,7 @@ struct Fin {
 		lightIntensityID = glGetUniformLocation(programID, "lightIntensity");
 		uvScrollID = glGetUniformLocation(programID, "uvScroll");
 		shadowedID = glGetUniformLocation(programID, "shadowed");
+		glossyID = glGetUniformLocation(programID, "glossy");
 		lightMatrixID = glGetUniformLocation(programID, "lightVP");
 		shadowMapID = glGetUniformLocation(programID, "shadowMap");
 
@@ -2090,6 +2270,7 @@ struct Fin {
 		glUniform3fv(lightIntensityID, 1, &lightIntensity[0]);
 		glUniform1f(uvScrollID, 0.0f);
 		glUniform1f(shadowedID, 1.0f);
+		glUniform1f(glossyID, 0.0f);	// only the water is glossy
 
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, textureID);
@@ -2153,6 +2334,10 @@ static void moveBoat(float deltaTime) {
 	oarPhase += boatSpeed * deltaTime * oarStrokeRate;
 	boatSpeed -= boatSpeed * drag * deltaTime;
 	boatTurnRate -= boatTurnRate * turnDrag * deltaTime;
+
+	// at a fork it is free to pick a channel until one of them wins
+	if (!branchCentre.empty() && riverPlace(boatPosition).x > riverOffset + forkStep * riverStepLength)
+		return;
 
 	// keep it between the banks, measured across the river
 	glm::vec2 place = riverPlace(boatPosition);
@@ -2517,11 +2702,8 @@ int main(void)
 	Skybox sky;
 	sky.initialize();
 
-	// Jungle jungle;
-	// jungle.initialize();
-
-	Desert desert;
-	desert.initialize();
+	Scenery scenery;
+	scenery.initialize();
 
 	Model boat;
 	boat.initialize("../river_cruise/model/boat/boat.gltf");
@@ -2562,18 +2744,18 @@ int main(void)
 		lastTime = currentTime;
 
 		moveBoat(deltaTime);
-		if (rollRiver())
-			desert.rebuild();
-			// jungle.rebuild();
+		if (rollRiver() | checkFork() | sceneChanged) {
+			scenery.rebuild();
+			sceneChanged = false;
+		}
 		finEvent.advance(deltaTime, finDuration);
 		flockEvent.advance(deltaTime, flockDuration);
 		crossEvent.advance(deltaTime, crossDuration);
 		moveFlyover(deltaTime);
-		// jungle.flow(deltaTime);
-		desert.flow(deltaTime);
+		scenery.flow(deltaTime);
 
 		// how far this setting lets you see, and where its distance fades out
-		desert.applyAir();
+		scenery.applyAir();
 		projectionMatrix = glm::perspective(glm::radians(FoV),
 			(float)windowWidth / windowHeight, zNear, zFar);
 
@@ -2601,8 +2783,7 @@ int main(void)
 		glClear(GL_DEPTH_BUFFER_BIT);
 		glEnable(GL_POLYGON_OFFSET_FILL);
 		glPolygonOffset(2.0f, 4.0f);
-		// jungle.renderDepth(lightVP);
-		desert.renderDepth(lightVP);
+		scenery.renderDepth(lightVP);
 		boat.renderDepth(lightVP, boatMatrix());
 		oarLeft.renderDepth(lightVP, oarMatrix(oarPivotLeft, 1.0f));
 		oarRight.renderDepth(lightVP, oarMatrix(oarPivotRight, -1.0f));
@@ -2621,8 +2802,7 @@ int main(void)
 
 		// pass 2
 		sky.render(vp, eye_center);
-		desert.render(vp);
-		// jungle.render(vp);
+		scenery.render(vp);
 		boat.render(vp, boatMatrix());
 		oarLeft.render(vp, oarMatrix(oarPivotLeft, 1.0f));
 		oarRight.render(vp, oarMatrix(oarPivotRight, -1.0f));
@@ -2659,8 +2839,7 @@ int main(void)
 
 	// Clean up
 	sky.cleanup();
-	desert.cleanup();
-	// jungle.cleanup();
+	scenery.cleanup();
 	boat.cleanup();
 	oarLeft.cleanup();
 	oarRight.cleanup();
@@ -2736,6 +2915,25 @@ static void key_callback(GLFWwindow *window, int key, int scancode, int action, 
 
 	if (key == GLFW_KEY_G && action == GLFW_PRESS)
 		startCross();
+
+	// swap the setting
+	if (key == GLFW_KEY_T && action == GLFW_PRESS)
+	{
+		inDesert = !inDesert;
+		sceneChanged = true;
+	}
+
+	if (key == GLFW_KEY_J && (action == GLFW_REPEAT || action == GLFW_PRESS))
+	{
+		float along = riverPlace(boatPosition).x + segmentSteps * riverStepLength;
+		glm::vec3 p = riverPoint(along, 0.0f);
+		glm::vec3 forward = glm::normalize(riverPoint(along + 1.0f, 0.0f) - p);
+
+		boatPosition = p;
+		boatHeading = atan2f(forward.x, -forward.z);
+		boatSpeed = 0.0f;
+		boatTurnRate = 0.0f;
+	}
 
 	if (key == GLFW_KEY_R && action == GLFW_PRESS)
 	{

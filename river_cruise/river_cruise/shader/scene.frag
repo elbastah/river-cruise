@@ -14,10 +14,15 @@ uniform sampler2D shadowMap;
 uniform float shadowed;
 uniform vec2 hazeRange;
 uniform vec3 hazeColour;
+uniform vec3 cameraPosition;
+uniform float glossy;
 
 const float pi = 3.14159265359;
 const float exposure = 500;
 const float ambient = 0.08;
+
+// the Phong exponent, n
+const float shininess = 150.0;
 
 void main()
 {
@@ -52,7 +57,7 @@ void main()
                 for (int x = -1; x <= 1; x++)
                 {
                     float existingDepth = texture(shadowMap, depth.xy + vec2(x, y) * step).r;
-                                        sum += (depth.z >= existingDepth + 2e-3) ? 0.07 : 1.0;
+                    sum += (depth.z >= existingDepth + 2e-3) ? ambient : 1.0;
                 }
             shadow = sum / 9.0;
         }
@@ -61,7 +66,22 @@ void main()
     // only the sun is blocked; the ambient term is skylight, which is not
     float shade = ambient + sun * shadow;
 
-	finalColor = (color / pi) * shade * lightIntensity / (4*pi*dot(r, r));
+		// Blinn-Phong specular
+    	vec3 specular = vec3(0.0);
+        		if (glossy > 0.0)
+        		{
+        			// anti mipmap blur the texture with distance
+                    float centre = textureLod(textureSampler, uv, 0.0).g;
+                    float across = textureLod(textureSampler, uv + vec2(0.02, 0.0), 0.0).g;
+                    float along = textureLod(textureSampler, uv + vec2(0.0, 0.02), 0.0).g;
+                    vec3 ripple = normalize(n + 30.0 * vec3(centre - across, 0.0, centre - along));
+        			vec3 halfway = normalize(normalize(r) + normalize(cameraPosition - worldPosition));
+        			specular = vec3(((shininess + 2.0) / (2.0 * pi)) * glossy
+                        * pow(max(dot(ripple, halfway), 0.0), shininess)
+                        * max(0.0, (shadow - ambient) / (1.0 - ambient)));
+        		}
+
+    	finalColor = ((color / pi) * shade + specular) * lightIntensity / (4*pi*dot(r, r));
 
 	finalColor = finalColor*exposure;
 	finalColor = finalColor / (1.0 + finalColor);
