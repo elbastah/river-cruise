@@ -2612,6 +2612,126 @@ struct Flock {
 		bird.cleanup();
 	}
 };
+// The scene is drawn into a texture for bloom + ambient occlusion
+struct Screen {
+	GLuint fbo;
+	GLuint colour;
+	GLuint depth;
+
+	GLuint vertexArrayID;
+	GLuint vertexBufferID;
+	GLuint uvBufferID;
+	GLuint indexBufferID;
+
+	GLuint programID;
+	GLuint colourSamplerID;
+
+	void initialize() {
+		glGenTextures(1, &colour);
+		glBindTexture(GL_TEXTURE_2D, colour);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, framebufferWidth, framebufferHeight,
+			0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+		// the blur reads between texels, and nothing may wrap in from the far edge
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+		glGenTextures(1, &depth);
+		glBindTexture(GL_TEXTURE_2D, depth);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, framebufferWidth, framebufferHeight,
+			0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+		glGenFramebuffers(1, &fbo);
+		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colour, 0);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
+		if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+			std::cerr << "Screen framebuffer is not complete." << std::endl;
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+		static const GLfloat quadVertices[] = {
+			-1.0f, -1.0f,  1.0f, -1.0f,  1.0f, 1.0f, -1.0f, 1.0f
+		};
+		static const GLfloat quadUVs[] = {
+			0.0f, 0.0f,  1.0f, 0.0f,  1.0f, 1.0f,  0.0f, 1.0f
+		};
+		static const GLuint quadIndices[] = { 0, 1, 2, 0, 2, 3 };
+
+		glGenVertexArrays(1, &vertexArrayID);
+		glBindVertexArray(vertexArrayID);
+
+		glGenBuffers(1, &vertexBufferID);
+		glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
+		glBufferData(GL_ARRAY_BUFFER, sizeof(quadVertices), quadVertices, GL_STATIC_DRAW);
+
+		glGenBuffers(1, &uvBufferID);
+		glBindBuffer(GL_ARRAY_BUFFER, uvBufferID);
+		glBufferData(GL_ARRAY_BUFFER, sizeof(quadUVs), quadUVs, GL_STATIC_DRAW);
+
+		glGenBuffers(1, &indexBufferID);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(quadIndices), quadIndices, GL_STATIC_DRAW);
+
+		programID = LoadShadersFromFile("../river_cruise/shader/post.vert", "../river_cruise/shader/post.frag");
+		if (programID == 0)
+		{
+			std::cerr << "Failed to load post shaders." << std::endl;
+			return;
+		}
+		colourSamplerID = glGetUniformLocation(programID, "sceneTexture");
+	}
+
+	void bind() {
+		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+		glViewport(0, 0, framebufferWidth, framebufferHeight);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	}
+
+	void draw() {
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		glViewport(0, 0, framebufferWidth, framebufferHeight);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+		glDisable(GL_DEPTH_TEST);
+		glUseProgram(programID);
+		glBindVertexArray(vertexArrayID);
+
+		glEnableVertexAttribArray(0);
+		glBindBuffer(GL_ARRAY_BUFFER, vertexBufferID);
+		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
+
+		glEnableVertexAttribArray(1);
+		glBindBuffer(GL_ARRAY_BUFFER, uvBufferID);
+		glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, 0);
+
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, colour);
+		glUniform1i(colourSamplerID, 0);
+
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBufferID);
+		glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
+
+		glDisableVertexAttribArray(0);
+		glDisableVertexAttribArray(1);
+		glEnable(GL_DEPTH_TEST);
+	}
+
+	void cleanup() {
+		glDeleteTextures(1, &colour);
+		glDeleteTextures(1, &depth);
+		glDeleteFramebuffers(1, &fbo);
+		glDeleteVertexArrays(1, &vertexArrayID);
+		glDeleteBuffers(1, &vertexBufferID);
+		glDeleteBuffers(1, &uvBufferID);
+		glDeleteBuffers(1, &indexBufferID);
+		glDeleteProgram(programID);
+	}
+};
 
 static void initializeShadowMap() {
 	glfwGetFramebufferSize(window, &framebufferWidth, &framebufferHeight);
@@ -2698,6 +2818,9 @@ int main(void)
 	buildCentreLine();
 	placeBoatOnRiver();
 	initializeShadowMap();
+
+	Screen screen;
+	screen.initialize();
 
 	Skybox sky;
 	sky.initialize();
@@ -2797,8 +2920,7 @@ int main(void)
 		flock.renderDepth(lightVP);
 
 		glDisable(GL_POLYGON_OFFSET_FILL);
-		glBindFramebuffer(GL_FRAMEBUFFER, 0);
-		glViewport(0, 0, framebufferWidth, framebufferHeight);
+		screen.bind();
 
 		// pass 2
 		sky.render(vp, eye_center);
@@ -2814,6 +2936,9 @@ int main(void)
 			scorpion.render(vp, scorpionMatrix());
 		}
 		flock.render(vp);
+
+		// pass 3
+		screen.draw();
 
 		// FPS tracking
 		// Count number of frames over a few seconds and take average
@@ -2840,6 +2965,7 @@ int main(void)
 	// Clean up
 	sky.cleanup();
 	scenery.cleanup();
+	screen.cleanup();
 	boat.cleanup();
 	oarLeft.cleanup();
 	oarRight.cleanup();
