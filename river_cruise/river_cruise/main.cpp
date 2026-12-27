@@ -2637,6 +2637,20 @@ struct Screen {
 	GLuint blurSourceID;
 	GLuint blurDirectionID;
 
+	// how boxed in each point is, built and blurred same way as the glow
+	static const int kernelSize = 16;
+	GLuint occlusionFBO[2];
+	GLuint occlusionTexture[2];
+	glm::vec3 kernel[kernelSize];
+	GLuint occlusionProgramID;
+	GLuint occlusionDepthID;
+	GLuint occlusionProjectionID;
+	GLuint occlusionInverseID;
+	GLuint occlusionKernelID;
+	GLuint occlusionTurnID;
+	float turn[kernelSize];
+	GLuint occlusionSamplerID;
+
 	void initialize() {
 		glGenTextures(1, &colour);
 		glBindTexture(GL_TEXTURE_2D, colour);
@@ -2696,6 +2710,7 @@ struct Screen {
 		}
 		colourSamplerID = glGetUniformLocation(programID, "sceneTexture");
 		bloomSamplerID = glGetUniformLocation(programID, "bloomTexture");
+		occlusionSamplerID = glGetUniformLocation(programID, "occlusionTexture");
 
 		// half across and down
 		bloomWidth = framebufferWidth / 2;
@@ -2731,6 +2746,53 @@ struct Screen {
 		brightSceneID = glGetUniformLocation(brightProgramID, "sceneTexture");
 		blurSourceID = glGetUniformLocation(blurProgramID, "sourceTexture");
 		blurDirectionID = glGetUniformLocation(blurProgramID, "direction");
+
+		// the occlusion pair, same size as the glow's and blurred the same way
+		glGenTextures(2, occlusionTexture);
+		glGenFramebuffers(2, occlusionFBO);
+		for (int i = 0; i < 2; i++)
+		{
+			glBindTexture(GL_TEXTURE_2D, occlusionTexture[i]);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, bloomWidth, bloomHeight,
+				0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+			glBindFramebuffer(GL_FRAMEBUFFER, occlusionFBO[i]);
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, occlusionTexture[i], 0);
+			if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+				std::cerr << "Occlusion framebuffer " << i << " is not complete." << std::endl;
+		}
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+		srand(20261224);
+		for (int i = 0; i < kernelSize; i++)
+		{
+			glm::vec3 point(rand() / (float)RAND_MAX * 2.0f - 1.0f,
+				rand() / (float)RAND_MAX * 2.0f - 1.0f,
+				rand() / (float)RAND_MAX);
+			float closeness = i / (float)kernelSize;
+			kernel[i] = glm::normalize(point) * (0.3f + 0.7f * closeness * closeness);
+		}
+
+		// A four-by-four tile of angles, each fragment turning the kernel by the
+		// one its position lands on. Same seeded rand as the kernel above.
+		for (int i = 0; i < kernelSize; i++)
+			turn[i] = rand() / (float)RAND_MAX * 6.2831853f;
+
+		occlusionProgramID = LoadShadersFromFile("../river_cruise/shader/post.vert", "../river_cruise/shader/occlusion.frag");
+		if (occlusionProgramID == 0)
+		{
+			std::cerr << "Failed to load occlusion shader." << std::endl;
+			return;
+		}
+		occlusionDepthID = glGetUniformLocation(occlusionProgramID, "depthTexture");
+		occlusionProjectionID = glGetUniformLocation(occlusionProgramID, "projection");
+		occlusionInverseID = glGetUniformLocation(occlusionProgramID, "inverseProjection");
+		occlusionKernelID = glGetUniformLocation(occlusionProgramID, "kernel");
+		occlusionTurnID = glGetUniformLocation(occlusionProgramID, "turn");
 	}
 
 	void bind() {
@@ -2755,6 +2817,40 @@ struct Screen {
 
 		glDisableVertexAttribArray(0);
 		glDisableVertexAttribArray(1);
+	}
+
+	void occlusion(glm::mat4 projection) {
+		glDisable(GL_DEPTH_TEST);
+		glViewport(0, 0, bloomWidth, bloomHeight);
+
+		glBindFramebuffer(GL_FRAMEBUFFER, occlusionFBO[0]);
+		glClear(GL_COLOR_BUFFER_BIT);
+		glUseProgram(occlusionProgramID);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, depth);
+		glUniform1i(occlusionDepthID, 0);
+		glUniformMatrix4fv(occlusionProjectionID, 1, GL_FALSE, &projection[0][0]);
+		glm::mat4 inverseProjection = glm::inverse(projection);
+		glUniformMatrix4fv(occlusionInverseID, 1, GL_FALSE, &inverseProjection[0][0]);
+		glUniform3fv(occlusionKernelID, kernelSize, &kernel[0][0]);
+		glUniform1fv(occlusionTurnID, kernelSize, turn);
+		drawQuad();
+
+		// same blur the glow uses
+		for (int pass = 0; pass < 2; pass++)
+		{
+			glBindFramebuffer(GL_FRAMEBUFFER, occlusionFBO[1 - pass]);
+			glUseProgram(blurProgramID);
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, occlusionTexture[pass]);
+			glUniform1i(blurSourceID, 0);
+			glUniform2f(blurDirectionID,
+				pass == 0 ? 1.0f / bloomWidth : 0.0f,
+				pass == 0 ? 0.0f : 1.0f / bloomHeight);
+			drawQuad();
+		}
+
+		glEnable(GL_DEPTH_TEST);
 	}
 
 	void bloom() {
@@ -2802,6 +2898,10 @@ struct Screen {
 		glBindTexture(GL_TEXTURE_2D, bloomTexture[0]);
 		glUniform1i(bloomSamplerID, 1);
 
+		glActiveTexture(GL_TEXTURE2);
+		glBindTexture(GL_TEXTURE_2D, occlusionTexture[0]);
+		glUniform1i(occlusionSamplerID, 2);
+
 		drawQuad();
 
 		glActiveTexture(GL_TEXTURE0);
@@ -2818,6 +2918,9 @@ struct Screen {
 		glDeleteBuffers(1, &indexBufferID);
 		glDeleteTextures(2, bloomTexture);
 		glDeleteFramebuffers(2, bloomFBO);
+		glDeleteTextures(2, occlusionTexture);
+		glDeleteFramebuffers(2, occlusionFBO);
+		glDeleteProgram(occlusionProgramID);
 		glDeleteProgram(brightProgramID);
 		glDeleteProgram(blurProgramID);
 		glDeleteProgram(programID);
@@ -3029,6 +3132,7 @@ int main(void)
 		flock.render(vp);
 
 		// pass 3
+		screen.occlusion(projectionMatrix);
 		screen.bloom();
 		screen.draw();
 
