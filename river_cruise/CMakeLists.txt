@@ -20,6 +20,7 @@ include_directories(
 add_executable(river_cruise
 		river_cruise/main.cpp
 		river_cruise/render/shader.cpp
+		river_cruise/raytracer.cpp
 )
 target_link_libraries(river_cruise
 	${OPENGL_LIBRARY}

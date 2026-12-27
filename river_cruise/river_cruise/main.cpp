@@ -12,6 +12,7 @@
 #include <tiny_gltf.h>
 
 #include <render/shader.h>
+#include <raytracer.h>
 
 #include <vector>
 #include <iostream>
@@ -2636,6 +2637,11 @@ struct Screen {
 	GLuint brightSceneID;
 	GLuint blurSourceID;
 	GLuint blurDirectionID;
+	GLuint traced;
+	GLuint tracedSamplerID;
+	int tracedWidth;
+	int tracedHeight;
+	std::vector<unsigned char> tracedPixels;
 
 	void initialize() {
 		glGenTextures(1, &colour);
@@ -2696,6 +2702,7 @@ struct Screen {
 		}
 		colourSamplerID = glGetUniformLocation(programID, "sceneTexture");
 		bloomSamplerID = glGetUniformLocation(programID, "bloomTexture");
+		tracedSamplerID = glGetUniformLocation(programID, "tracedTexture");
 
 		// half across and down
 		bloomWidth = framebufferWidth / 2;
@@ -2731,6 +2738,19 @@ struct Screen {
 		brightSceneID = glGetUniformLocation(brightProgramID, "sceneTexture");
 		blurSourceID = glGetUniformLocation(blurProgramID, "sourceTexture");
 		blurDirectionID = glGetUniformLocation(blurProgramID, "direction");
+
+
+		tracedWidth = framebufferWidth / 4;
+		tracedHeight = framebufferHeight / 4;
+		tracedPixels.assign((size_t)tracedWidth * tracedHeight * 4, 0);
+		glGenTextures(1, &traced);
+		glBindTexture(GL_TEXTURE_2D, traced);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tracedWidth, tracedHeight,
+			0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	}
 
 	void bind() {
@@ -2755,6 +2775,16 @@ struct Screen {
 
 		glDisableVertexAttribArray(0);
 		glDisableVertexAttribArray(1);
+
+	}
+
+	void trace(glm::mat4 view, glm::mat4 projection, const std::vector<glm::vec4> &spheres) {
+		traceFrame(tracedPixels, tracedWidth, tracedHeight, view, projection,
+			lightPosition, lightIntensity, spheres);
+
+		glBindTexture(GL_TEXTURE_2D, traced);
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tracedWidth, tracedHeight,
+			GL_RGBA, GL_UNSIGNED_BYTE, &tracedPixels[0]);
 	}
 
 	void bloom() {
@@ -2802,6 +2832,10 @@ struct Screen {
 		glBindTexture(GL_TEXTURE_2D, bloomTexture[0]);
 		glUniform1i(bloomSamplerID, 1);
 
+		glActiveTexture(GL_TEXTURE2);
+		glBindTexture(GL_TEXTURE_2D, traced);
+		glUniform1i(tracedSamplerID, 2);
+
 		drawQuad();
 
 		glActiveTexture(GL_TEXTURE0);
@@ -2818,6 +2852,7 @@ struct Screen {
 		glDeleteBuffers(1, &indexBufferID);
 		glDeleteTextures(2, bloomTexture);
 		glDeleteFramebuffers(2, bloomFBO);
+		glDeleteTextures(1, &traced);
 		glDeleteProgram(brightProgramID);
 		glDeleteProgram(blurProgramID);
 		glDeleteProgram(programID);
@@ -3029,6 +3064,14 @@ int main(void)
 		flock.render(vp);
 
 		// pass 3
+		std::vector<glm::vec4> spheres;
+		float tracedAlong = riverPlace(boatPosition).x;
+		for (int i = 0; i < 3; i++)
+		{
+			glm::vec3 at = riverPoint(tracedAlong + 12.0f + i * 4.0f, (i - 1) * 2.0f);
+			spheres.push_back(glm::vec4(at.x, 0.6f, at.z, 0.6f));
+		}
+		screen.trace(viewMatrix, projectionMatrix, spheres);
 		screen.bloom();
 		screen.draw();
 
