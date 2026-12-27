@@ -7,15 +7,21 @@ static const float pi = 3.14159265359f;
 // mirror scene.frag
 static const float ambient = 0.08f;
 static const float exposure = 500.0f;
+static const float shininess = 60.0f;
 
 // the rendered sky and water, with gamma, the tone map and the exposure undone
 static const glm::vec3 skyRadiance = glm::vec3(0.8688f, 0.9719f, 1.1254f) / exposure;
 static const glm::vec3 waterRadiance = glm::vec3(0.1230f, 0.1846f, 0.1489f) / exposure;
 
-static const float reflectivity = 0.8f;
+static const glm::vec3 albedo(0.55f);
+static const float glossy = 0.15f;
+static const float reflectivity = 0.35f;
 static const int maxDepth = 2;
 
-// lecture 8 slides 17 to 21
+// the sun as a volume rather than a point
+static const float lightRadius = 400.0f;
+static const int shadowRays = 8;
+
 static bool hitSphere(glm::vec3 origin, glm::vec3 direction, glm::vec4 sphere, float &t)
 {
 	glm::vec3 oc = origin - glm::vec3(sphere);
@@ -57,9 +63,35 @@ static bool hitWater(glm::vec3 origin, glm::vec3 direction, float &t)
 	return t > 0.001f;
 }
 
+// shadow rays to several points across the light, averaged. points spread over its disc
+static float lightVisibility(glm::vec3 point, glm::vec3 normal,
+	const std::vector<glm::vec4> &spheres, glm::vec3 lightPosition)
+{
+	glm::vec3 toLight = glm::normalize(lightPosition - point);
+	glm::vec3 sideways = glm::normalize(glm::cross(
+		fabsf(toLight.y) < 0.9f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f),
+		toLight));
+	glm::vec3 other = glm::cross(toLight, sideways);
+
+	int lit = 0;
+	for (int i = 0; i < shadowRays; i++)
+	{
+		float angle = i * pi * (3.0f - sqrtf(5.0f));
+		float spread = lightRadius * sqrtf((i + 0.5f) / shadowRays);
+		glm::vec3 target = lightPosition
+			+ sideways * (cosf(angle) * spread) + other * (sinf(angle) * spread);
+
+		float ignored;
+		if (nearestSphere(spheres, point + normal * 0.001f,
+			glm::normalize(target - point), ignored) < 0)
+			lit++;
+	}
+	return lit / (float)shadowRays;
+}
+
 static glm::vec3 traceRay(glm::vec3 origin, glm::vec3 direction,
 	const std::vector<glm::vec4> &spheres,
-	glm::vec3 lightPosition, glm::vec3 lightIntensity, int depth, bool &anything)
+		glm::vec3 lightPosition, glm::vec3 lightIntensity, int depth, bool &anything, float &distance)
 {
 	float t;
 	int hit = nearestSphere(spheres, origin, direction, t);
@@ -75,33 +107,49 @@ static glm::vec3 traceRay(glm::vec3 origin, glm::vec3 direction,
 	}
 
 	anything = true;
+	distance = t;
 
 	glm::vec3 point = origin + direction * t;
 	glm::vec3 normal = glm::normalize(point - glm::vec3(spheres[hit]));
 	glm::vec3 toLight = lightPosition - point;
+	glm::vec3 l = glm::normalize(toLight);
 
-	float shade = ambient + glm::max(glm::dot(normal, glm::normalize(toLight)), 0.0f);
-	glm::vec3 colour = (glm::vec3(0.55f) / pi) * shade
+	float visible = lightVisibility(point, normal, spheres, lightPosition);
+
+	glm::vec3 halfway = glm::normalize(l - direction);
+	float specular = ((shininess + 2.0f) / (2.0f * pi)) * glossy
+		* powf(glm::max(glm::dot(normal, halfway), 0.0f), shininess);
+
+	float diffuse = ambient + visible * glm::max(glm::dot(normal, l), 0.0f);
+	glm::vec3 colour = (albedo / pi * diffuse + glm::vec3(specular * visible))
 		* lightIntensity / (4.0f * pi * glm::dot(toLight, toLight));
 
 	if (depth < maxDepth)
 	{
 		glm::vec3 bounced = direction - 2.0f * glm::dot(direction, normal) * normal;
 		bool ignored = false;
-		glm::vec3 mirrored = traceRay(point + normal * 0.001f, bounced, spheres,
-			lightPosition, lightIntensity, depth + 1, ignored);
-		colour += reflectivity * mirrored;
+		float alsoIgnored;
+		colour += reflectivity * traceRay(point + normal * 0.001f, bounced, spheres,
+			lightPosition, lightIntensity, depth + 1, ignored, alsoIgnored);
 	}
 
 	return colour;
 }
 
-void traceFrame(std::vector<unsigned char> &pixels, int width, int height,
-	glm::mat4 view, glm::mat4 projection,
+// the same number the depth buffer holds, so the two can be compared
+static float windowDepth(glm::mat4 projection, float viewZ)
+{
+	float clip = projection[2][2] * viewZ + projection[3][2];
+	return (clip / -viewZ) * 0.5f + 0.5f;
+}
+
+void traceFrame(std::vector<unsigned char> &pixels, std::vector<float> &depths,
+	int width, int height, glm::mat4 view, glm::mat4 projection,
 	glm::vec3 lightPosition, glm::vec3 lightIntensity,
 	const std::vector<glm::vec4> &spheres)
 {
 	pixels.assign((size_t)width * height * 4, 0);
+	depths.assign((size_t)width * height, 1.0f);
 
 	glm::vec3 right(view[0][0], view[1][0], view[2][0]);
 	glm::vec3 upward(view[0][1], view[1][1], view[2][1]);
@@ -123,21 +171,47 @@ void traceFrame(std::vector<unsigned char> &pixels, int width, int height,
 				+ right * (ndcX * tanHalf * aspect)
 				+ upward * (ndcY * tanHalf));
 
+			size_t at = ((size_t)y * width + x) * 4;
+
 			bool anything = false;
+			float t = 0.0f;
 			glm::vec3 colour = traceRay(eye, direction, spheres,
-				lightPosition, lightIntensity, 0, anything);
+				lightPosition, lightIntensity, 0, anything, t);
+
 			if (!anything)
+			{
+				float water;
+				if (!hitWater(eye, direction, water))
+					continue;
+
+				glm::vec3 surface = eye + direction * water;
+				bool close = false;
+				for (size_t i = 0; i < spheres.size() && !close; i++)
+					close = glm::distance(surface, glm::vec3(spheres[i])) < spheres[i].w * 6.0f;
+				if (!close)
+					continue;
+
+				float visible = lightVisibility(surface, glm::vec3(0.0f, 1.0f, 0.0f),
+					spheres, lightPosition);
+				if (visible >= 1.0f)
+					continue;
+
+				pixels[at + 3] = (unsigned char)((1.0f - visible) * (1.0f - ambient) * 255.0f);
+				depths[(size_t)y * width + x] = windowDepth(projection,
+					-water * glm::dot(direction, forward)) - 1e-3f;
 				continue;
+			}
 
 			colour = colour * exposure;
 			colour = colour / (1.0f + colour);
 			colour = glm::pow(colour, glm::vec3(1.0f / 2.2f));
 
-			size_t at = ((size_t)y * width + x) * 4;
 			pixels[at + 0] = (unsigned char)(glm::min(colour.r, 1.0f) * 255.0f);
 			pixels[at + 1] = (unsigned char)(glm::min(colour.g, 1.0f) * 255.0f);
 			pixels[at + 2] = (unsigned char)(glm::min(colour.b, 1.0f) * 255.0f);
 			pixels[at + 3] = 255;
+			depths[(size_t)y * width + x] = windowDepth(projection,
+				-t * glm::dot(direction, forward));
 		}
 	}
 }

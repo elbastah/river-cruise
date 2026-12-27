@@ -2642,6 +2642,10 @@ struct Screen {
 	int tracedWidth;
 	int tracedHeight;
 	std::vector<unsigned char> tracedPixels;
+	GLuint tracedDepthTexture;
+	GLuint tracedDepthSamplerID;
+	GLuint sceneDepthSamplerID;
+	std::vector<float> tracedDepths;
 
 	void initialize() {
 		glGenTextures(1, &colour);
@@ -2703,6 +2707,8 @@ struct Screen {
 		colourSamplerID = glGetUniformLocation(programID, "sceneTexture");
 		bloomSamplerID = glGetUniformLocation(programID, "bloomTexture");
 		tracedSamplerID = glGetUniformLocation(programID, "tracedTexture");
+		tracedDepthSamplerID = glGetUniformLocation(programID, "tracedDepth");
+		sceneDepthSamplerID = glGetUniformLocation(programID, "sceneDepth");
 
 		// half across and down
 		bloomWidth = framebufferWidth / 2;
@@ -2751,6 +2757,16 @@ struct Screen {
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+		tracedDepths.assign((size_t)tracedWidth * tracedHeight, 1.0f);
+		glGenTextures(1, &tracedDepthTexture);
+		glBindTexture(GL_TEXTURE_2D, tracedDepthTexture);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, tracedWidth, tracedHeight,
+			0, GL_RED, GL_FLOAT, NULL);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	}
 
 	void bind() {
@@ -2779,8 +2795,12 @@ struct Screen {
 	}
 
 	void trace(glm::mat4 view, glm::mat4 projection, const std::vector<glm::vec4> &spheres) {
-		traceFrame(tracedPixels, tracedWidth, tracedHeight, view, projection,
+		traceFrame(tracedPixels, tracedDepths, tracedWidth, tracedHeight, view, projection,
 			lightPosition, lightIntensity, spheres);
+
+		glBindTexture(GL_TEXTURE_2D, tracedDepthTexture);
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tracedWidth, tracedHeight,
+			GL_RED, GL_FLOAT, &tracedDepths[0]);
 
 		glBindTexture(GL_TEXTURE_2D, traced);
 		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tracedWidth, tracedHeight,
@@ -2836,6 +2856,14 @@ struct Screen {
 		glBindTexture(GL_TEXTURE_2D, traced);
 		glUniform1i(tracedSamplerID, 2);
 
+		glActiveTexture(GL_TEXTURE3);
+		glBindTexture(GL_TEXTURE_2D, tracedDepthTexture);
+		glUniform1i(tracedDepthSamplerID, 3);
+
+		glActiveTexture(GL_TEXTURE4);
+		glBindTexture(GL_TEXTURE_2D, depth);
+		glUniform1i(sceneDepthSamplerID, 4);
+
 		drawQuad();
 
 		glActiveTexture(GL_TEXTURE0);
@@ -2853,6 +2881,7 @@ struct Screen {
 		glDeleteTextures(2, bloomTexture);
 		glDeleteFramebuffers(2, bloomFBO);
 		glDeleteTextures(1, &traced);
+		glDeleteTextures(1, &tracedDepthTexture);
 		glDeleteProgram(brightProgramID);
 		glDeleteProgram(blurProgramID);
 		glDeleteProgram(programID);
