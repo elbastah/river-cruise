@@ -1,6 +1,7 @@
 #include <raytracer.h>
 
 #include <cmath>
+#include <thread>
 
 static const float pi = 3.14159265359f;
 
@@ -165,57 +166,72 @@ void traceFrame(std::vector<unsigned char> &pixels, std::vector<float> &depths,
 	float tanHalf = 1.0f / projection[1][1];
 	float aspect = projection[1][1] / projection[0][0];
 
-	for (int y = 0; y < height; y++)
+	auto band = [&](int first, int stride)
 	{
-		float ndcY = ((y + 0.5f) / height) * 2.0f - 1.0f;
-		for (int x = 0; x < width; x++)
-		{
-			float ndcX = ((x + 0.5f) / width) * 2.0f - 1.0f;
-			glm::vec3 direction = glm::normalize(forward
-				+ right * (ndcX * tanHalf * aspect)
-				+ upward * (ndcY * tanHalf));
+		for (int y = first; y < height; y += stride)
+		    {
+		    float ndcY = ((y + 0.5f) / height) * 2.0f - 1.0f;
+		    for (int x = 0; x < width; x++)
+		    {
+		    	float ndcX = ((x + 0.5f) / width) * 2.0f - 1.0f;
+		    	glm::vec3 direction = glm::normalize(forward
+		    		+ right * (ndcX * tanHalf * aspect)
+		    		+ upward * (ndcY * tanHalf));
 
-			size_t at = ((size_t)y * width + x) * 4;
+		    	size_t at = ((size_t)y * width + x) * 4;
 
-			bool anything = false;
-			float t = 0.0f;
-			glm::vec3 colour = traceRay(eye, direction, spheres,
-				lightPosition, lightIntensity, 0, anything, t);
+		    	bool anything = false;
+		    	float t = 0.0f;
+		    	glm::vec3 colour = traceRay(eye, direction, spheres,
+		    		lightPosition, lightIntensity, 0, anything, t);
 
-			if (!anything)
-			{
-				float water;
-				if (!hitWater(eye, direction, water))
-					continue;
+		    	if (!anything)
+		    	{
+		    		float water;
+		    		if (!hitWater(eye, direction, water))
+		    			continue;
 
-				glm::vec3 surface = eye + direction * water;
-				bool close = false;
-				for (size_t i = 0; i < spheres.size() && !close; i++)
-					close = glm::distance(surface, glm::vec3(spheres[i])) < spheres[i].w * 6.0f;
-				if (!close)
-					continue;
+		    		glm::vec3 surface = eye + direction * water;
+		    		bool close = false;
+		    		for (size_t i = 0; i < spheres.size() && !close; i++)
+		    			close = glm::distance(surface, glm::vec3(spheres[i])) < spheres[i].w * 6.0f;
+		    		if (!close)
+		    			continue;
 
-				float visible = lightVisibility(surface, glm::vec3(0.0f, 1.0f, 0.0f),
-					spheres, lightPosition);
-				if (visible >= 1.0f)
-					continue;
+		    		float visible = lightVisibility(surface, glm::vec3(0.0f, 1.0f, 0.0f),
+		    			spheres, lightPosition);
+		    		if (visible >= 1.0f)
+		    			continue;
 
-				pixels[at + 3] = (unsigned char)((1.0f - visible) * (1.0f - ambient) * 255.0f);
-				depths[(size_t)y * width + x] = windowDepth(projection,
-					-water * glm::dot(direction, forward)) - 1e-3f;
-				continue;
-			}
+		    		pixels[at + 3] = (unsigned char)((1.0f - visible) * (1.0f - ambient) * 255.0f);
+		    		depths[(size_t)y * width + x] = windowDepth(projection,
+		    			-water * glm::dot(direction, forward)) - 1e-3f;
+		    		continue;
+		    	}
 
-			colour = colour * exposure;
-			colour = colour / (1.0f + colour);
-			colour = glm::pow(colour, glm::vec3(1.0f / 2.2f));
+		    	colour = colour * exposure;
+		    	colour = colour / (1.0f + colour);
+		    	colour = glm::pow(colour, glm::vec3(1.0f / 2.2f));
 
-			pixels[at + 0] = (unsigned char)(glm::min(colour.r, 1.0f) * 255.0f);
-			pixels[at + 1] = (unsigned char)(glm::min(colour.g, 1.0f) * 255.0f);
-			pixels[at + 2] = (unsigned char)(glm::min(colour.b, 1.0f) * 255.0f);
-			pixels[at + 3] = 255;
-			depths[(size_t)y * width + x] = windowDepth(projection,
-				-t * glm::dot(direction, forward));
+		    	pixels[at + 0] = (unsigned char)(glm::min(colour.r, 1.0f) * 255.0f);
+		    	pixels[at + 1] = (unsigned char)(glm::min(colour.g, 1.0f) * 255.0f);
+		    	pixels[at + 2] = (unsigned char)(glm::min(colour.b, 1.0f) * 255.0f);
+		    	pixels[at + 3] = 255;
+		    	depths[(size_t)y * width + x] = windowDepth(projection,
+		    		-t * glm::dot(direction, forward));
+		    }
 		}
-	}
+	};
+
+	int count = (int)std::thread::hardware_concurrency();
+	if (count < 1)
+		count = 1;
+	if (count > height)
+		count = height;
+
+	std::vector<std::thread> workers;
+	for (int i = 0; i < count; i++)
+		workers.push_back(std::thread(band, i, count));
+	for (size_t i = 0; i < workers.size(); i++)
+		workers[i].join();
 }
