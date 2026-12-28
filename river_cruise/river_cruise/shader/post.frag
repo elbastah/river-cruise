@@ -7,12 +7,13 @@ uniform sampler2D bloomTexture;
 uniform sampler2D tracedTexture;
 uniform sampler2D tracedDepth;
 uniform sampler2D sceneDepth;
+uniform sampler2D occlusionTexture;
 
 out vec3 finalColor;
 
 void main()
 {
-	vec3 scene = texture(sceneTexture, uv).rgb;
+	vec3 scene = texture(sceneTexture, uv).rgb * texture(occlusionTexture, uv).r;
 
 	if (texture(tracedDepth, uv).r < texture(sceneDepth, uv).r)
 	{

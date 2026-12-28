@@ -2646,6 +2646,15 @@ struct Screen {
 	GLuint tracedDepthSamplerID;
 	GLuint sceneDepthSamplerID;
 	std::vector<float> tracedDepths;
+	GLuint normal;
+	GLuint occlusion;
+	GLuint occlusionFBO;
+	GLuint occlusionProgramID;
+	GLuint occlusionNormalID;
+	GLuint occlusionDepthID;
+	GLuint occlusionViewID;
+	GLuint occlusionProjectionID;
+	GLuint occlusionSamplerID;
 
 	void initialize() {
 		glGenTextures(1, &colour);
@@ -2667,10 +2676,22 @@ struct Screen {
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
+		glGenTextures(1, &normal);
+		glBindTexture(GL_TEXTURE_2D, normal);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, framebufferWidth, framebufferHeight,
+			0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
 		glGenFramebuffers(1, &fbo);
 		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
 		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colour, 0);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, normal, 0);
 		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
+		static const GLenum attachments[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+		glDrawBuffers(2, attachments);
 		if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
 			std::cerr << "Screen framebuffer is not complete." << std::endl;
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -2709,6 +2730,7 @@ struct Screen {
 		tracedSamplerID = glGetUniformLocation(programID, "tracedTexture");
 		tracedDepthSamplerID = glGetUniformLocation(programID, "tracedDepth");
 		sceneDepthSamplerID = glGetUniformLocation(programID, "sceneDepth");
+		occlusionSamplerID = glGetUniformLocation(programID, "occlusionTexture");
 
 		// half across and down
 		bloomWidth = framebufferWidth / 2;
@@ -2767,6 +2789,33 @@ struct Screen {
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+		glGenTextures(1, &occlusion);
+		glBindTexture(GL_TEXTURE_2D, occlusion);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, framebufferWidth, framebufferHeight,
+			0, GL_RED, GL_UNSIGNED_BYTE, NULL);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+		glGenFramebuffers(1, &occlusionFBO);
+		glBindFramebuffer(GL_FRAMEBUFFER, occlusionFBO);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, occlusion, 0);
+		if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+			std::cerr << "Occlusion framebuffer is not complete." << std::endl;
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+		occlusionProgramID = LoadShadersFromFile("../river_cruise/shader/post.vert", "../river_cruise/shader/occlusion.frag");
+		if (occlusionProgramID == 0)
+		{
+			std::cerr << "Failed to load occlusion shader." << std::endl;
+			return;
+		}
+		occlusionNormalID = glGetUniformLocation(occlusionProgramID, "normalTexture");
+		occlusionDepthID = glGetUniformLocation(occlusionProgramID, "depthTexture");
+		occlusionViewID = glGetUniformLocation(occlusionProgramID, "view");
+		occlusionProjectionID = glGetUniformLocation(occlusionProgramID, "projection");
 	}
 
 	void bind() {
@@ -2835,6 +2884,29 @@ struct Screen {
 		glEnable(GL_DEPTH_TEST);
 	}
 
+	void occlude(glm::mat4 view, glm::mat4 projection) {
+		glDisable(GL_DEPTH_TEST);
+		glBindFramebuffer(GL_FRAMEBUFFER, occlusionFBO);
+		glViewport(0, 0, framebufferWidth, framebufferHeight);
+		glUseProgram(occlusionProgramID);
+
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, normal);
+		glUniform1i(occlusionNormalID, 0);
+
+		glActiveTexture(GL_TEXTURE1);
+		glBindTexture(GL_TEXTURE_2D, depth);
+		glUniform1i(occlusionDepthID, 1);
+
+		glUniformMatrix4fv(occlusionViewID, 1, GL_FALSE, &view[0][0]);
+		glUniformMatrix4fv(occlusionProjectionID, 1, GL_FALSE, &projection[0][0]);
+
+		drawQuad();
+
+		glActiveTexture(GL_TEXTURE0);
+		glEnable(GL_DEPTH_TEST);
+	}
+
 	void draw() {
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 		glViewport(0, 0, framebufferWidth, framebufferHeight);
@@ -2864,6 +2936,10 @@ struct Screen {
 		glBindTexture(GL_TEXTURE_2D, depth);
 		glUniform1i(sceneDepthSamplerID, 4);
 
+		glActiveTexture(GL_TEXTURE5);
+		glBindTexture(GL_TEXTURE_2D, occlusion);
+		glUniform1i(occlusionSamplerID, 5);
+
 		drawQuad();
 
 		glActiveTexture(GL_TEXTURE0);
@@ -2882,6 +2958,10 @@ struct Screen {
 		glDeleteFramebuffers(2, bloomFBO);
 		glDeleteTextures(1, &traced);
 		glDeleteTextures(1, &tracedDepthTexture);
+		glDeleteTextures(1, &normal);
+		glDeleteTextures(1, &occlusion);
+		glDeleteFramebuffers(1, &occlusionFBO);
+		glDeleteProgram(occlusionProgramID);
 		glDeleteProgram(brightProgramID);
 		glDeleteProgram(blurProgramID);
 		glDeleteProgram(programID);
@@ -3101,6 +3181,7 @@ int main(void)
 			spheres.push_back(glm::vec4(at.x, 0.6f, at.z, 0.6f));
 		}
 		screen.trace(viewMatrix, projectionMatrix, spheres);
+		screen.occlude(viewMatrix, projectionMatrix);
 		screen.bloom();
 		screen.draw();
 

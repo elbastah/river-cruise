@@ -4,7 +4,8 @@ in vec2 uv;
 in vec3 worldPosition;
 in vec3 worldNormal;
 
-out vec3 finalColor;
+layout(location = 0) out vec3 finalColor;
+layout(location = 1) out vec3 normalColor;
 
 uniform sampler2D textureSampler;
 uniform vec3 lightPosition;
@@ -92,4 +93,5 @@ void main()
 		float depth = 1.0 / gl_FragCoord.w;
 		finalColor = mix(finalColor, hazeColour, smoothstep(hazeRange.x, hazeRange.y, depth));
 	}
+	normalColor = n * 0.5 + 0.5;
 }

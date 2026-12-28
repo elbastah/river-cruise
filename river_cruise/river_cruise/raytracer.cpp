@@ -63,27 +63,30 @@ static bool hitWater(glm::vec3 origin, glm::vec3 direction, float &t)
 	return t > 0.001f;
 }
 
-// shadow rays to several points across the light, averaged. points spread over its disc
+// shadow rays spread over the cone the light subtends, averaged
 static float lightVisibility(glm::vec3 point, glm::vec3 normal,
 	const std::vector<glm::vec4> &spheres, glm::vec3 lightPosition)
 {
-	glm::vec3 toLight = glm::normalize(lightPosition - point);
-	glm::vec3 sideways = glm::normalize(glm::cross(
-		fabsf(toLight.y) < 0.9f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f),
-		toLight));
-	glm::vec3 other = glm::cross(toLight, sideways);
+	glm::vec3 sw = lightPosition - point;
+	float squared = glm::dot(sw, sw);
+	sw = sw / sqrtf(squared);
+	glm::vec3 su = glm::normalize(glm::cross(
+		fabsf(sw.x) > 0.1f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f), sw));
+	glm::vec3 sv = glm::cross(sw, su);
+
+	float cosMax = sqrtf(glm::max(1.0f - lightRadius * lightRadius / squared, 0.0f));
 
 	int lit = 0;
 	for (int i = 0; i < shadowRays; i++)
 	{
-		float angle = i * pi * (3.0f - sqrtf(5.0f));
-		float spread = lightRadius * sqrtf((i + 0.5f) / shadowRays);
-		glm::vec3 target = lightPosition
-			+ sideways * (cosf(angle) * spread) + other * (sinf(angle) * spread);
+		float spin = i * (3.0f - sqrtf(5.0f)) * 0.5f;
+		float cosA = 1.0f - (i + 0.5f) / shadowRays * (1.0f - cosMax);
+		float sinA = sqrtf(1.0f - cosA * cosA);
+		float phi = 2.0f * pi * (spin - floorf(spin));
 
 		float ignored;
-		if (nearestSphere(spheres, point + normal * 0.001f,
-			glm::normalize(target - point), ignored) < 0)
+		if (nearestSphere(spheres, point + normal * 0.001f, glm::normalize(
+			su * (cosf(phi) * sinA) + sv * (sinf(phi) * sinA) + sw * cosA), ignored) < 0)
 			lit++;
 	}
 	return lit / (float)shadowRays;
@@ -111,16 +114,17 @@ static glm::vec3 traceRay(glm::vec3 origin, glm::vec3 direction,
 
 	glm::vec3 point = origin + direction * t;
 	glm::vec3 normal = glm::normalize(point - glm::vec3(spheres[hit]));
+	glm::vec3 oriented = glm::dot(normal, direction) < 0.0f ? normal : -normal;
 	glm::vec3 toLight = lightPosition - point;
 	glm::vec3 l = glm::normalize(toLight);
 
-	float visible = lightVisibility(point, normal, spheres, lightPosition);
+	float visible = lightVisibility(point, oriented, spheres, lightPosition);
 
 	glm::vec3 halfway = glm::normalize(l - direction);
 	float specular = ((shininess + 2.0f) / (2.0f * pi)) * glossy
 		* powf(glm::max(glm::dot(normal, halfway), 0.0f), shininess);
 
-	float diffuse = ambient + visible * glm::max(glm::dot(normal, l), 0.0f);
+	float diffuse = ambient + visible * glm::max(glm::dot(oriented, l), 0.0f);
 	glm::vec3 colour = (albedo / pi * diffuse + glm::vec3(specular * visible))
 		* lightIntensity / (4.0f * pi * glm::dot(toLight, toLight));
 
