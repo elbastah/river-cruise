@@ -2768,8 +2768,8 @@ struct Screen {
 		blurDirectionID = glGetUniformLocation(blurProgramID, "direction");
 
 
-		tracedWidth = framebufferWidth / 4;
-		tracedHeight = framebufferHeight / 4;
+		tracedWidth = framebufferWidth / 2.5;
+		tracedHeight = framebufferHeight / 2.5;
 		tracedPixels.assign((size_t)tracedWidth * tracedHeight * 4, 0);
 		glGenTextures(1, &traced);
 		glBindTexture(GL_TEXTURE_2D, traced);
@@ -3091,6 +3091,17 @@ int main(void)
 	float fTime = 0.0f;			// Time for measuring fps
 	unsigned long frames = 0;
 
+
+	// traced spheres, fixed in the world near the start
+	std::vector<glm::vec4> spheres;
+	float tracedAlong = riverPlace(boatPosition).x;
+	const glm::vec2 placed[] = { glm::vec2(15.0f, 1.5f), glm::vec2(19.0f, 2.5f) };
+	for (int i = 0; i < 2; i++)
+	{
+		glm::vec3 at = riverPoint(tracedAlong + placed[i].x, placed[i].y);
+		spheres.push_back(glm::vec4(at.x, 0.6f, at.z, 0.6f));
+	}
+
 	// Main loop
 	do
 	{
@@ -3173,13 +3184,6 @@ int main(void)
 		flock.render(vp);
 
 		// pass 3
-		std::vector<glm::vec4> spheres;
-		float tracedAlong = riverPlace(boatPosition).x;
-		for (int i = 0; i < 3; i++)
-		{
-			glm::vec3 at = riverPoint(tracedAlong + 12.0f + i * 4.0f, (i - 1) * 2.0f);
-			spheres.push_back(glm::vec4(at.x, 0.6f, at.z, 0.6f));
-		}
 		screen.trace(viewMatrix, projectionMatrix, spheres);
 		screen.occlude(viewMatrix, projectionMatrix);
 		screen.bloom();

@@ -16,7 +16,7 @@ static const glm::vec3 waterRadiance = glm::vec3(0.1230f, 0.1846f, 0.1489f) / ex
 static const glm::vec3 albedo(0.55f);
 static const float glossy = 0.15f;
 static const float reflectivity = 0.35f;
-static const int maxDepth = 2;
+static const int maxDepth = 1;
 
 // the sun as a volume rather than a point
 static const float lightRadius = 400.0f;
